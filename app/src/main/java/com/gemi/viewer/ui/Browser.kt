@@ -77,7 +77,7 @@ fun Browser(app: AppState, uri: String?, shelf: Boolean) {
             val now = list.mapTo(HashSet()) { it.uri }
             picked.keys.toList().forEach { if (it !in now) picked.remove(it) }
             if (!shelf && uri != null) Prefs.lastFolder = uri
-        } catch (e: Exception) { if (e is kotlinx.coroutines.CancellationException) throw e; error = message(e); all = null }
+        } catch (e: Exception) { if (e is kotlinx.coroutines.CancellationException) throw e; error = if (uri != null && (Paths.isNetwork(uri) || storageAllowed(ctx))) failed("폴더 열기", e, Item(uri, "", true)) else message(e); all = null }
         loading = false; pulled = false
     }
 

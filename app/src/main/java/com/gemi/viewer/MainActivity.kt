@@ -28,6 +28,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.gemi.viewer.data.Prefs
+import com.gemi.viewer.data.Redact
+import com.gemi.viewer.data.Report
 import com.gemi.viewer.ui.*
 
 class MainActivity : ComponentActivity() {
@@ -87,6 +89,12 @@ private fun Root(app: AppState, finish: () -> Unit) {
     val s = app.screen
     val reading = s is Screen.Viewer || s is Screen.Text
     BackHandler { if (!app.goBack()) finish() }
+    SideEffect {
+        Report.screen = where(s)
+        Report.names = Redact.parts(when (s) { is Screen.Shelf -> s.uri; is Screen.Files -> s.uri; is Screen.Viewer -> s.item.uri; is Screen.Text -> s.item.uri; else -> null })
+    }
+    if (Report.unseen && !reading) AlertDialog({ Report.seen() }, title = { Text("지난번에 앱이 갑자기 종료됐습니다") }, text = { Text("오류 로그를 저장해 뒀습니다. 내용을 확인하고 깃헙 이슈로 보낼 수 있습니다.") },
+        confirmButton = { TextButton({ Report.seen(); app.go(Screen.Reports) }) { Text("로그 보기") } }, dismissButton = { TextButton({ Report.seen() }) { Text("닫기") } })
     Column {
         Box(Modifier.weight(1f).then(if (reading) Modifier else Modifier.consumeWindowInsets(WindowInsets.navigationBars))) {
             val holder = rememberSaveableStateHolder()
@@ -98,6 +106,7 @@ private fun Root(app: AppState, finish: () -> Unit) {
                     is Screen.Author -> AuthorScreen(app, s.name)
                     Screen.Network -> NetworkScreen(app)
                     Screen.More -> MoreScreen(app)
+                    Screen.Reports -> ReportsScreen(app)
                     Screen.History -> HistoryScreen(app)
                     Screen.Bookmarks -> BookmarksScreen(app)
                     Screen.Settings -> SettingsScreen(app)
@@ -123,6 +132,17 @@ private fun Root(app: AppState, finish: () -> Unit) {
             }
             Tabs(app)
         }
+    }
+}
+
+/** 로그에 남길 화면 이름. 파일 이름은 넣지 않는다. */
+private fun where(s: Screen): String {
+    fun at(uri: String?) = if (uri != null && com.gemi.viewer.storage.Paths.isNetwork(uri)) " " + uri.substringBefore(':') else ""
+    return when (s) {
+        is Screen.Shelf -> "책장" + at(s.uri); is Screen.Files -> "탐색기" + at(s.uri)
+        Screen.Authors, is Screen.Author -> "작가"; Screen.Network -> "네트워크"; Screen.More -> "더보기"; Screen.Reports -> "오류 로그"
+        Screen.History -> "히스토리"; Screen.Bookmarks -> "북마크"; Screen.Settings -> "설정"
+        is Screen.Viewer -> "뷰어 (${s.item.ext.ifEmpty { "폴더" }}${at(s.item.uri)})"; is Screen.Text -> "텍스트" + at(s.item.uri)
     }
 }
 

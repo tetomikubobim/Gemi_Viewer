@@ -12,6 +12,8 @@ import androidx.lifecycle.viewModelScope
 import com.gemi.viewer.data.Db
 import com.gemi.viewer.data.Natural
 import com.gemi.viewer.data.Prefs
+import com.gemi.viewer.data.Redact
+import com.gemi.viewer.data.Report
 import com.gemi.viewer.storage.FileJob
 import com.gemi.viewer.storage.Item
 import com.gemi.viewer.storage.Kind
@@ -32,6 +34,7 @@ sealed interface Screen {
     data object Bookmarks : Screen
     data object Settings : Screen
     data object More : Screen
+    data object Reports : Screen
     data class Viewer(val item: Item, val page: Int? = null) : Screen
     data class Text(val item: Item, val line: Int? = null) : Screen
 }
@@ -60,7 +63,8 @@ class AppState(app: Application) : AndroidViewModel(app) {
         when (Prefs.startScreen) {
             "files" -> stack[0] = Screen.Files(lastLocalFolder())
             "authors" -> stack[0] = Screen.Authors
-            "last" -> Db.history(1).firstOrNull()?.let { stack += viewer(it.item) }
+            // 열자마자 앱이 죽는 책이면 되풀이하지 않는다
+            "last" -> if (!Report.unseen) Db.history(1).firstOrNull()?.let { stack += viewer(it.item) }
         }
     }
 
@@ -84,8 +88,8 @@ class AppState(app: Application) : AndroidViewModel(app) {
 
     fun toast(s: String) = Toast.makeText(getApplication(), s, Toast.LENGTH_SHORT).show()
 
-    fun io(done: String? = null, f: () -> Unit) = viewModelScope.launch {
-        try { withContext(Dispatchers.IO) { f() }; done?.let(::toast) } catch (e: Exception) { toast(message(e)) }
+    fun io(done: String? = null, what: String = "파일 작업", items: List<Item> = emptyList(), f: () -> Unit) = viewModelScope.launch {
+        try { withContext(Dispatchers.IO) { f() }; done?.let(::toast) } catch (e: Exception) { toast(failed(what, e, items)) }
         revision++
     }
 
@@ -101,7 +105,7 @@ class AppState(app: Application) : AndroidViewModel(app) {
                 }
                 toast(if (c.move) "이동했습니다" else "복사했습니다")
                 if (clip == c) clip = null
-            } catch (e: Exception) { toast(message(e)) }
+            } catch (e: Exception) { toast(failed(if (c.move) "이동" else "복사", e, c.items + Item(dest, "", true))) }
             job = null
             revision++
         }
@@ -114,19 +118,19 @@ class AppState(app: Application) : AndroidViewModel(app) {
         paste(dir.path, Clip(items, false))
     }
 
-    fun rename(i: Item, name: String) = io {
+    fun rename(i: Item, name: String) = io(null, "이름 변경", listOf(i, Item(name, name, i.isDir))) {
         require(Paths.validName(name)) { "쓸 수 없는 이름입니다" }
         val to = Paths.child(Paths.parent(i.uri)!!, name)
         Vfs.of(i.uri).rename(i, to)
         Db.moved(i.uri, to)
     }
 
-    fun mkdir(dir: String, name: String) = io {
+    fun mkdir(dir: String, name: String) = io(null, "새 폴더", listOf(Item(Paths.child(dir, name), name, true))) {
         require(Paths.validName(name)) { "쓸 수 없는 이름입니다" }
         Vfs.of(dir).mkdir(Paths.child(dir, name))
     }
 
-    fun delete(items: List<Item>) = io("삭제했습니다") { items.forEach { Vfs.of(it.uri).delete(it); Db.deleted(it.uri) } }
+    fun delete(items: List<Item>) = io("삭제했습니다", "삭제", items) { items.forEach { Vfs.of(it.uri).delete(it); Db.deleted(it.uri) } }
 }
 
 const val INTERNAL = "/storage/emulated/0"
@@ -150,8 +154,19 @@ fun message(e: Throwable): String = when (e) {
     is jcifs.smb.SmbAuthException -> "로그인에 실패했습니다"
     is java.net.UnknownHostException, is java.net.ConnectException, is java.net.SocketTimeoutException -> "서버에 연결할 수 없습니다"
     is OutOfMemoryError -> "메모리가 부족합니다"
+    // jcifs 는 연결 실패를 자기 예외로 감싸서 던진다
+    is jcifs.smb.SmbException -> generateSequence(e.cause) { it.cause }.take(8).firstOrNull { it is java.net.UnknownHostException || it is java.net.ConnectException || it is java.net.NoRouteToHostException || it is java.net.SocketTimeoutException }
+        ?.let { "서버에 연결할 수 없습니다" } ?: e.message ?: "SMB 오류"
     else -> e.message ?: e.javaClass.simpleName
 }
+
+/** 오류를 로그에 남기고 화면에 보여줄 문구를 돌려준다 */
+fun failed(what: String, e: Throwable, items: List<Item>, secrets: List<String> = emptyList()): String {
+    val kinds = items.map { i -> (if (i.isDir) "폴더" else i.ext.ifEmpty { "파일" }) + if (Paths.isNetwork(i.uri)) " " + i.uri.substringBefore(':') else "" }.distinct().take(4)
+    Report.error(what + if (kinds.isEmpty()) "" else kinds.joinToString(", ", " (", ")"), e, items.flatMap { Redact.parts(it.uri) }, secrets)
+    return message(e)
+}
+fun failed(what: String, e: Throwable, item: Item) = failed(what, e, listOf(item))
 
 fun arrange(list: List<Item>): List<Item> {
     val by: Comparator<Item> = when (Prefs.sort) {

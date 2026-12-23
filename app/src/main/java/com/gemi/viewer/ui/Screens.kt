@@ -44,6 +44,8 @@ import com.gemi.viewer.data.Authors
 import com.gemi.viewer.data.Db
 import com.gemi.viewer.data.Natural
 import com.gemi.viewer.data.Prefs
+import com.gemi.viewer.data.Redact
+import com.gemi.viewer.data.Report
 import com.gemi.viewer.storage.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -86,13 +88,16 @@ fun MoreScreen(app: AppState) = Page(app, "더보기") { m ->
             entry("북마크", Icons.Rounded.Bookmarks) { app.go(Screen.Bookmarks) }
             entry("설정", Icons.Rounded.Settings) { app.go(Screen.Settings) }
         }
+        val logs = remember(Report.revision) { Report.count() }
+        Group(null) { entry("오류 로그", Icons.Rounded.BugReport, if (logs > 0) "${logs}건" else null) { app.go(Screen.Reports) } }
     }
 }
 
 @Composable
-private fun entry(t: String, i: androidx.compose.ui.graphics.vector.ImageVector, f: () -> Unit) = Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).clickable(onClick = f).padding(12.dp, 14.dp), verticalAlignment = Alignment.CenterVertically) {
+private fun entry(t: String, i: androidx.compose.ui.graphics.vector.ImageVector, badge: String? = null, f: () -> Unit) = Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).clickable(onClick = f).padding(12.dp, 14.dp), verticalAlignment = Alignment.CenterVertically) {
     Icon(i, null, tint = MaterialTheme.colorScheme.primary)
     Text(t, Modifier.weight(1f).padding(horizontal = 16.dp))
+    badge?.let { Pill(it) }
     Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, tint = MaterialTheme.colorScheme.outline)
 }
 
@@ -100,6 +105,56 @@ private fun entry(t: String, i: androidx.compose.ui.graphics.vector.ImageVector,
 private fun Group(title: String?, pad: Dp = 6.dp, body: @Composable ColumnScope.() -> Unit) = Column {
     if (title != null) Text(title, Modifier.padding(8.dp, 8.dp, 8.dp, 8.dp), style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
     Surface(shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.surfaceContainerLow) { Column(Modifier.fillMaxWidth().padding(pad), content = body) }
+}
+
+// ---------- 오류 로그 ----------
+
+@Composable
+fun ReportsScreen(app: AppState) {
+    val c = LocalContext.current
+    val clip = androidx.compose.ui.platform.LocalClipboardManager.current
+    var list by remember { mutableStateOf<List<Report.Entry>?>(null) }
+    var open by remember { mutableStateOf<String?>(null) }
+    var clear by remember { mutableStateOf(false) }
+    LaunchedEffect(Report.revision) { list = withContext(Dispatchers.IO) { Report.list() } }
+    LaunchedEffect(Unit) { Report.seen() }
+    fun send(e: Report.Entry) {
+        val (url, short) = Redact.issue("[오류] ${e.title}: ${e.cause.substringBefore(": ").substringAfterLast('.')}", e.text)
+        if (short) { clip.setText(androidx.compose.ui.text.AnnotatedString(e.text)); app.toast("로그가 길어 줄였습니다. 전체 내용은 복사해 뒀습니다") }
+        try { c.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url))) }
+        catch (_: android.content.ActivityNotFoundException) { app.toast("브라우저가 없습니다") }
+    }
+    Page(app, "오류 로그", { if (!list.isNullOrEmpty()) IconButton({ clear = true }) { Icon(Icons.Rounded.DeleteSweep, "모두 지우기") } }) { m ->
+        LazyColumn(m, contentPadding = PaddingValues(16.dp, 0.dp, 16.dp, 24.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            item { Text(if (list?.isEmpty() == true) "저장된 오류가 없습니다" else "파일 이름, 경로, 서버 주소와 계정은 가리고 저장합니다. 보내기를 누르기 전에는 폰 밖으로 나가지 않습니다.",
+                Modifier.padding(8.dp, 4.dp), fontSize = 13.sp, lineHeight = 20.sp, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+            items(list.orEmpty(), { it.file.name }) { e ->
+                val on = open == e.file.name
+                Surface(shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.surfaceContainerLow) {
+                    Column(Modifier.fillMaxWidth().clickable { open = if (on) null else e.file.name }.padding(16.dp, 14.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(if (e.crash) Icons.Rounded.Dangerous else Icons.Rounded.ErrorOutline, null, tint = if (e.crash) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary)
+                            Column(Modifier.weight(1f).padding(start = 14.dp)) {
+                                Text(e.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(e.time)), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            Icon(if (on) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore, null, tint = MaterialTheme.colorScheme.outline)
+                        }
+                        if (on) {
+                            Text(e.text, Modifier.padding(top = 12.dp).heightIn(max = 320.dp).verticalScroll(rememberScrollState()), fontSize = 11.sp, lineHeight = 16.sp, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace)
+                            Row(Modifier.fillMaxWidth().padding(top = 8.dp), Arrangement.End, Alignment.CenterVertically) {
+                                TextButton({ Report.delete(listOf(e)) }) { Text("지우기") }
+                                TextButton({ clip.setText(androidx.compose.ui.text.AnnotatedString(e.text)) }) { Text("복사") }
+                                Button({ send(e) }, Modifier.padding(start = 8.dp)) { Text("깃헙에 보내기") }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if (clear) AlertDialog({ clear = false }, title = { Text("오류 로그를 모두 지울까요?") },
+        confirmButton = { TextButton({ Report.delete(list.orEmpty()); clear = false }) { Text("지우기") } }, dismissButton = { TextButton({ clear = false }) { Text("취소") } })
 }
 
 // ---------- 작가별 ----------
@@ -142,7 +197,7 @@ fun AuthorsScreen(app: AppState) {
                 for (root in Db.shelf()) try {
                     val r = scan(root, { status = "${Vfs.display(root)}: ${it}권" }) { stop.get() }
                     if (!stop.get()) Db.replaceBooks(root, r)
-                } catch (e: Exception) { failed += Vfs.display(root) + ": " + message(e) }
+                } catch (e: Exception) { failed += Vfs.display(root) + ": " + failed("작가 찾기", e, Item(root, "", true)) }
             }
             data = withContext(Dispatchers.IO) { groups() }
             status = null
@@ -264,7 +319,8 @@ private fun ServerDialog(old: Server, close: () -> Unit, saved: () -> Unit) {
             scope.launch {
                 val s = build()
                 state = withContext(Dispatchers.IO) {
-                    try { (if (s.type == "smb") SmbBackend(s) else DavBackend(s)).list(s.uri); Db.save(s); Vfs.forget(s); null } catch (e: Exception) { message(e) }
+                    try { (if (s.type == "smb") SmbBackend(s) else DavBackend(s)).list(s.uri); Db.save(s); Vfs.forget(s); Report.refreshServers(); null }
+                    catch (e: Exception) { failed("서버 연결 (${s.type})", e, emptyList(), listOf(s.host, s.user, s.password, s.domain, s.name) + Redact.parts(s.path)) }
                 }
                 if (state == null) saved()
             }
@@ -329,7 +385,7 @@ fun TextScreen(app: AppState, item: Item, start: Int?) {
             lines = l
             list.scrollToItem(at.coerceIn(l.indices))
             snapshotFlow { list.firstVisibleItemIndex }.collectLatest { delay(300); withContext(Dispatchers.IO) { Db.saveProgress(item, it, l.size) } }
-        } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { error = message(e) }
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { error = failed("텍스트 열기", e, item) }
     }
     ViewerWindow()
     val turning = rememberCoroutineScope()

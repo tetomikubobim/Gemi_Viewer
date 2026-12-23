@@ -104,7 +104,7 @@ fun ViewerScreen(app: AppState, s: Screen.Viewer) {
                 open = b
             }
             opened = null
-        } catch (e: CancellationException) { throw e } catch (e: Throwable) { error = message(e) }
+        } catch (e: CancellationException) { throw e } catch (e: Throwable) { error = failed("책 열기", e, s.item) }
         finally { opened?.close() }
     }
     DisposableEffect(open) { val b = open; onDispose { b?.let { Thread { it.close() }.start() } } }
@@ -389,6 +389,7 @@ private fun PageImage(b: OpenBook, i: Int, maxW: Int, maxH: Int, playing: Boolea
         if (value?.isSuccess != true) value = withContext(Dispatchers.IO) { runCatching { b.info(i) } }
     }
     val r = info
+    LaunchedEffect(r) { r?.exceptionOrNull()?.let { failed("쪽 열기", it, listOf(b.item, Item(b.book.pages[i], b.book.pages[i], false))) } }
     val blank = with(den) { Modifier.size(maxW.toDp(), (if (maxH == Int.MAX_VALUE) maxW * 1.4f else minOf(maxH.toFloat(), maxW * 1.4f)).toDp()) }
     when {
         r == null -> Box(blank, Alignment.Center) { CircularProgressIndicator() }
