@@ -1,0 +1,171 @@
+package com.gemi.viewer.ui
+
+import android.app.Application
+import android.widget.Toast
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.gemi.viewer.data.Db
+import com.gemi.viewer.data.Natural
+import com.gemi.viewer.data.Prefs
+import com.gemi.viewer.storage.FileJob
+import com.gemi.viewer.storage.Item
+import com.gemi.viewer.storage.Kind
+import com.gemi.viewer.storage.Paths
+import com.gemi.viewer.storage.Vfs
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+sealed interface Screen {
+    /** uri 가 null 이면 책장 첫 화면 */
+    data class Shelf(val uri: String?) : Screen
+    data class Files(val uri: String) : Screen
+    data object Authors : Screen
+    data class Author(val name: String) : Screen
+    data object Network : Screen
+    data object History : Screen
+    data object Bookmarks : Screen
+    data object Settings : Screen
+    data object More : Screen
+    data class Viewer(val item: Item, val page: Int? = null) : Screen
+    data class Text(val item: Item, val line: Int? = null) : Screen
+}
+
+data class Clip(val items: List<Item>, val move: Boolean)
+class Job(val title: String) {
+    var name by mutableStateOf("")
+    var bytes by mutableStateOf(0L)
+    @Volatile var cancelled = false
+}
+
+class AppState(app: Application) : AndroidViewModel(app) {
+    val stack = mutableStateListOf<Screen>(Screen.Shelf(null))
+    var clip by mutableStateOf<Clip?>(null)
+    var job by mutableStateOf<Job?>(null)
+    /** 파일이 바뀔 때마다 올라가서 목록을 다시 읽게 한다 */
+    var revision by mutableIntStateOf(0)
+    var keyHandler: ((Int) -> Boolean)? = null
+    var askPermission: () -> Unit = {}
+    /** 최근에 본 폴더 목록. 돌아왔을 때 기다리지 않게 먼저 보여준다. */
+    val listings = android.util.LruCache<String, List<Item>>(40)
+    /** 이번 실행에서 작가 목록을 이미 새로 만들었는지 */
+    var scanned = false
+
+    init {
+        when (Prefs.startScreen) {
+            "files" -> stack[0] = Screen.Files(lastLocalFolder())
+            "authors" -> stack[0] = Screen.Authors
+            "last" -> Db.history(1).firstOrNull()?.let { stack += viewer(it.item) }
+        }
+    }
+
+    val screen get() = stack.last()
+    fun go(s: Screen) { stack += s }
+    fun reset(s: Screen) { stack.clear(); stack += s }
+    fun replace(s: Screen) { stack[stack.lastIndex] = s }
+    fun lastLocalFolder() = Prefs.lastFolder.takeIf { !Paths.isNetwork(it) && java.io.File(it).isDirectory } ?: INTERNAL
+
+    private fun parent(): Screen? = when (val s = stack.last()) {
+        is Screen.Files -> if (s.uri == volumeOf(s.uri)) null else Paths.parent(s.uri)?.let { Screen.Files(it) }
+        is Screen.Shelf -> if (s.uri == null) null else Screen.Shelf(null)
+        else -> null
+    }
+    val canGoBack get() = stack.size > 1 || parent() != null
+    fun goBack(): Boolean = back() || parent()?.let { replace(it); true } == true
+    fun back(): Boolean { if (stack.size < 2) return false; stack.removeAt(stack.lastIndex); return true }
+
+    private fun viewer(i: Item) = if (i.kind == Kind.TEXT) Screen.Text(i) else Screen.Viewer(i)
+    fun read(i: Item, page: Int? = null) = go(if (i.kind == Kind.TEXT) Screen.Text(i, page) else Screen.Viewer(i, page))
+
+    fun toast(s: String) = Toast.makeText(getApplication(), s, Toast.LENGTH_SHORT).show()
+
+    fun io(done: String? = null, f: () -> Unit) = viewModelScope.launch {
+        try { withContext(Dispatchers.IO) { f() }; done?.let(::toast) } catch (e: Exception) { toast(message(e)) }
+        revision++
+    }
+
+    fun paste(dest: String, clipped: Clip? = clip) {
+        val c = clipped ?: return
+        if (job != null) return toast("다른 작업이 진행 중입니다")
+        val j = Job(if (c.move) "이동 중" else "복사 중")
+        job = j
+        viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    FileJob({ j.cancelled }) { n, b -> j.name = n; j.bytes = b }.run(c.items, dest, c.move) { from, to -> Db.moved(from, to) }
+                }
+                toast(if (c.move) "이동했습니다" else "복사했습니다")
+                if (clip == c) clip = null
+            } catch (e: Exception) { toast(message(e)) }
+            job = null
+            revision++
+        }
+    }
+
+    /** 네트워크 파일을 폰의 Download/GemiViewer 로 받는다 */
+    fun download(items: List<Item>) {
+        val dir = java.io.File(android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS), "GemiViewer")
+        if (!dir.isDirectory && !dir.mkdirs()) return toast("다운로드 폴더를 만들 수 없습니다")
+        paste(dir.path, Clip(items, false))
+    }
+
+    fun rename(i: Item, name: String) = io {
+        require(Paths.validName(name)) { "쓸 수 없는 이름입니다" }
+        val to = Paths.child(Paths.parent(i.uri)!!, name)
+        Vfs.of(i.uri).rename(i, to)
+        Db.moved(i.uri, to)
+    }
+
+    fun mkdir(dir: String, name: String) = io {
+        require(Paths.validName(name)) { "쓸 수 없는 이름입니다" }
+        Vfs.of(dir).mkdir(Paths.child(dir, name))
+    }
+
+    fun delete(items: List<Item>) = io("삭제했습니다") { items.forEach { Vfs.of(it.uri).delete(it); Db.deleted(it.uri) } }
+}
+
+const val INTERNAL = "/storage/emulated/0"
+
+/** 이 위치가 속한 저장소의 맨 위: 내장 저장소, SD 카드, 서버 */
+fun volumeOf(uri: String) = when {
+    Paths.isNetwork(uri) -> Paths.root(uri)
+    Paths.isInside(uri, INTERNAL) -> INTERNAL
+    uri.startsWith("/storage/") -> uri.split('/').take(3).joinToString("/")
+    else -> "/"
+}
+
+fun volumes(c: android.content.Context): List<String> =
+    c.getExternalFilesDirs(null).mapNotNull { it?.path?.substringBefore("/Android/") }.distinct()
+
+fun storageAllowed(c: android.content.Context) =
+    if (android.os.Build.VERSION.SDK_INT >= 30) android.os.Environment.isExternalStorageManager()
+    else c.checkSelfPermission(android.Manifest.permission.WRITE_EXTERNAL_STORAGE) == android.content.pm.PackageManager.PERMISSION_GRANTED
+
+fun message(e: Throwable): String = when (e) {
+    is jcifs.smb.SmbAuthException -> "로그인에 실패했습니다"
+    is java.net.UnknownHostException, is java.net.ConnectException, is java.net.SocketTimeoutException -> "서버에 연결할 수 없습니다"
+    is OutOfMemoryError -> "메모리가 부족합니다"
+    else -> e.message ?: e.javaClass.simpleName
+}
+
+fun arrange(list: List<Item>): List<Item> {
+    val by: Comparator<Item> = when (Prefs.sort) {
+        "date" -> compareBy<Item> { it.time }.thenBy(Natural) { it.name }
+        "size" -> compareBy<Item> { it.size }.thenBy(Natural) { it.name }
+        else -> compareBy(Natural) { it.name }
+    }
+    val c = if (Prefs.sortDesc) by.reversed() else by
+    return list.filter { Prefs.showHidden || !it.name.startsWith(".") }
+        .sortedWith(if (Prefs.foldersFirst) compareByDescending<Item> { it.isDir }.then(c) else c)
+}
+
+fun size(b: Long) = when {
+    b >= 1L shl 30 -> "%.1f GB".format(b / 1073741824.0)
+    b >= 1L shl 20 -> "%.1f MB".format(b / 1048576.0)
+    else -> "${(b + 1023) / 1024} KB"
+}

@@ -1,0 +1,18 @@
+.gradle/
+.kotlin/
+build/
+.idea/
+*.iml
+local.properties
+.DS_Store
+captures/
+.cxx/
+
+# 서명 키와 설치 파일은 올리지 않는다 (APK는 Releases로)
+*.jks
+*.keystore
+keystore.properties
+*.apk
+*.aab
+
+.claude/

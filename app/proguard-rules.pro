@@ -1,0 +1,17 @@
+-keep class com.awxkee.** { *; }
+-keep class org.beyka.** { *; }
+-keep class me.zhanghai.android.libarchive.** { *; }
+-keep class jcifs.** { *; }
+-keep class org.bouncycastle.jce.provider.** { *; }
+-keep class org.bouncycastle.jcajce.provider.** { *; }
+-keep class org.apache.commons.compress.archivers.zip.** { *; }
+-keepattributes SourceFile,LineNumberTable
+-dontwarn org.slf4j.**
+-dontwarn javax.**
+-dontwarn org.tukaani.xz.**
+-dontwarn com.github.luben.zstd.**
+-dontwarn org.brotli.dec.**
+-dontwarn org.objectweb.asm.**
+-dontwarn java.lang.instrument.**
+-dontwarn org.apache.commons.**
+-dontwarn org.ietf.jgss.**
