@@ -53,7 +53,7 @@ object Report {
     }
 
     fun refreshServers() = worker.execute {
-        runCatching { servers = Db.servers().flatMap { listOf(it.host, it.user, it.password, it.domain, it.name) + Redact.parts(it.path) } }
+        runCatching { servers = Db.servers().flatMap { listOf(it.host, it.user, it.password, it.domain, it.name) + Redact.parts(it.path) } + Update.token }
     }
 
     private fun clean(s: String, names: Collection<String> = emptyList(), extra: Collection<String> = emptyList()) =

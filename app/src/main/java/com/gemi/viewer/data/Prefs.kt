@@ -12,10 +12,22 @@ import kotlin.reflect.KProperty
 object Prefs {
     private lateinit var sp: SharedPreferences
     fun init(c: Context) { sp = c.getSharedPreferences("prefs", 0) }
+    private val all = ArrayList<P<*>>()
+
+    fun dump() = org.json.JSONObject().apply { sp.all.forEach { (k, v) -> put(k, v) } }
+    fun restore(o: org.json.JSONObject) {
+        // 잠금은 기기마다 직접 켠다
+        val lock = appLock
+        sp.edit().clear().apply { o.keys().forEach { k -> when (val v = o.get(k)) { is Boolean -> putBoolean(k, v); is Int -> putInt(k, v); is String -> putString(k, v) } } }.commit()
+        all.forEach { it.forget() }
+        appLock = lock
+    }
 
     private class P<T>(val default: T) : ReadWriteProperty<Any?, T> {
         private var loaded = false
         private var state by mutableStateOf(default)
+        init { all += this }
+        fun forget() { loaded = false; state = default }
         @Suppress("UNCHECKED_CAST")
         override fun getValue(thisRef: Any?, property: KProperty<*>): T {
             if (!loaded) { loaded = true; (sp.all[property.name] as? T)?.let { if (it != state) state = it } }
@@ -64,6 +76,23 @@ object Prefs {
     var orientation by P("auto")   // auto, portrait, landscape
     var brightness by P(-1)        // -1 이면 시스템 밝기
     var slideSeconds by P(5)
+    var scrollPart by P(80)        // 한 번에 스크롤할 화면 비율
+    var showClock by P(false)
+    var blueLight by P(0)          // 0~100
+    var contrast by P(0)           // -50~50
+    var light by P(0)              // -50~50
+    var lensZoom by P(200)
+    // 조작: 바꾼 것만 저장
+    var layoutPage by P(1)
+    var layoutWeb by P(6)
+    var touchMap by P("")
+    var keyMap by P("")
+    var mirrorZones by P(true)
+    var stickScroll by P(true)
+    var zonesSeen by P(false)
+    // 앱
+    var appLock by P(false)
+    var autoUpdate by P(true)
     // 텍스트
     var textSize by P(18)
     var textLine by P(16)

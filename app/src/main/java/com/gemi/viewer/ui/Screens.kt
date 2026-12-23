@@ -2,7 +2,6 @@
 package com.gemi.viewer.ui
 
 import android.content.Context
-import android.view.KeyEvent
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -28,7 +27,10 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.Dp
@@ -40,7 +42,9 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.gemi.viewer.data.Act
 import com.gemi.viewer.data.Authors
+import com.gemi.viewer.data.Touch
 import com.gemi.viewer.data.Db
 import com.gemi.viewer.data.Natural
 import com.gemi.viewer.data.Prefs
@@ -55,7 +59,7 @@ import java.text.DateFormat
 import java.util.Date
 
 @Composable
-private fun Page(app: AppState, title: String, actions: @Composable RowScope.() -> Unit = {}, fab: @Composable () -> Unit = {}, body: @Composable (Modifier) -> Unit) =
+fun Page(app: AppState, title: String, actions: @Composable RowScope.() -> Unit = {}, fab: @Composable () -> Unit = {}, body: @Composable (Modifier) -> Unit) =
     Scaffold(topBar = {
         TopAppBar({ Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis) }, actions = actions,
             navigationIcon = { if (app.canGoBack) IconButton({ app.goBack() }) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "뒤로") } })
@@ -87,9 +91,11 @@ fun MoreScreen(app: AppState) = Page(app, "더보기") { m ->
             entry("히스토리", Icons.Rounded.History) { app.go(Screen.History) }
             entry("북마크", Icons.Rounded.Bookmarks) { app.go(Screen.Bookmarks) }
             entry("설정", Icons.Rounded.Settings) { app.go(Screen.Settings) }
+            entry("터치 · 버튼 설정", Icons.Rounded.SportsEsports) { app.go(Screen.Controls) }
         }
         val logs = remember(Report.revision) { Report.count() }
-        Group(null) { entry("오류 로그", Icons.Rounded.BugReport, if (logs > 0) "${logs}건" else null) { app.go(Screen.Reports) } }
+        Group(null) { entry("오류 로그", Icons.Rounded.BugReport, if (logs > 0) "${logs}건" else null) { app.go(Screen.Reports) }
+            entry("업데이트 확인", Icons.Rounded.SystemUpdate, com.gemi.viewer.data.Update.latest?.version) { if (com.gemi.viewer.data.Update.latest != null) com.gemi.viewer.data.Update.show = true else app.checkUpdate() } }
     }
 }
 
@@ -102,7 +108,7 @@ private fun entry(t: String, i: androidx.compose.ui.graphics.vector.ImageVector,
 }
 
 @Composable
-private fun Group(title: String?, pad: Dp = 6.dp, body: @Composable ColumnScope.() -> Unit) = Column {
+fun Group(title: String?, pad: Dp = 6.dp, body: @Composable ColumnScope.() -> Unit) = Column {
     if (title != null) Text(title, Modifier.padding(8.dp, 8.dp, 8.dp, 8.dp), style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
     Surface(shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.surfaceContainerLow) { Column(Modifier.fillMaxWidth().padding(pad), content = body) }
 }
@@ -389,18 +395,35 @@ fun TextScreen(app: AppState, item: Item, start: Int?) {
     }
     ViewerWindow()
     val turning = rememberCoroutineScope()
+    fun by(d: Float) { turning.launch { val px = d * list.layoutInfo.viewportSize.height * Prefs.scrollPart / 100f; if (Prefs.animatePage) list.animateScrollBy(px) else list.scrollBy(px) } }
+    fun run(a: Act) { when (a) {
+        Act.NEXT, Act.DOWN -> by(1f); Act.PREV, Act.UP -> by(-1f)
+        Act.FWD5 -> by(5f); Act.BACK5 -> by(-5f); Act.FWD10 -> by(10f); Act.BACK10 -> by(-10f)
+        Act.FIRST -> turning.launch { list.scrollToItem(0) }; Act.LAST -> turning.launch { list.scrollToItem((lines?.size ?: 1) - 1) }
+        Act.ZOOM_IN -> Prefs.textSize = (Prefs.textSize + 1).coerceAtMost(40); Act.ZOOM_OUT -> Prefs.textSize = (Prefs.textSize - 1).coerceAtLeast(10)
+        Act.BRIGHTER -> dim(5); Act.DARKER -> dim(-5)
+        Act.BOOKMARK -> app.io("북마크에 추가했습니다") { Db.addBookmark(item, list.firstVisibleItemIndex) }
+        Act.CLOSE -> if (bars) bars = false else app.back()
+        Act.NONE -> {}
+        else -> bars = !bars
+    } }
+    SideEffect { app.padPass = bars }
     DisposableEffect(Unit) {
-        app.keyHandler = { k ->
-            val d = when (k) { KeyEvent.KEYCODE_VOLUME_DOWN -> 1; KeyEvent.KEYCODE_VOLUME_UP -> -1; else -> 0 }
-            if (d == 0 || !Prefs.volumeKeys) false
-            else { turning.launch { val by = d * list.layoutInfo.viewportSize.height * .85f; if (Prefs.animatePage) list.animateScrollBy(by) else list.scrollBy(by) }; true }
+        app.keyHandler = handler@{ k, repeat ->
+            val a = keyAct(k) ?: return@handler false
+            if (bars && k in MENU_KEYS) return@handler false
+            if (!repeat || a.repeat) run(a)
+            true
         }
         onDispose { app.keyHandler = null }
     }
     val (bg, fg) = when (Prefs.textTheme) { "light" -> Color.White to Color(0xFF202020); "sepia" -> Color(0xFFF4E8D0) to Color(0xFF4A3826); else -> Color(0xFF121212) to Color(0xFFC8C8C8) }
     BackHandler(bars) { bars = false }
     Box(Modifier.fillMaxSize().background(bg)) {
-        LazyColumn(Modifier.fillMaxSize().clickable(null, null) { bars = !bars }, list, contentPadding = PaddingValues(20.dp, 40.dp)) {
+        LazyColumn(Modifier.fillMaxSize().onTap { o, s ->
+            // 이전 책, 쪽 목록처럼 텍스트에 없는 동작은 메뉴로 대신한다
+            if (bars) bars = false else run(if (Prefs.tapZones) Touch.act(false, Touch.TAP, Touch.hit(Touch.layout(false), o.x / s.width, o.y / s.height)) else Act.MENU)
+        }, list, contentPadding = PaddingValues(20.dp, 40.dp)) {
             itemsIndexed(lines.orEmpty()) { _, t -> Text(t, color = fg, fontSize = Prefs.textSize.sp, lineHeight = (Prefs.textSize * Prefs.textLine / 10f).sp) }
         }
         if (lines == null) Box(Modifier.fillMaxSize(), Alignment.Center) { if (error != null) Text(error!!, color = fg) else CircularProgressIndicator() }
@@ -421,6 +444,11 @@ fun TextScreen(app: AppState, item: Item, start: Int?) {
     }
 }
 
+private fun Modifier.onTap(f: (androidx.compose.ui.geometry.Offset, androidx.compose.ui.unit.IntSize) -> Unit) = composed {
+    val now by rememberUpdatedState(f)
+    pointerInput(Unit) { detectTapGestures { now(it, size) } }
+}
+
 // ---------- 설정 ----------
 
 @Composable
@@ -436,18 +464,19 @@ fun Choice(t: String, v: String, l: List<Pair<String, String>>, f: (String) -> U
 }
 
 @Composable
-fun Number(t: String, v: Int, r: IntRange, f: (Int) -> Unit) = Row(verticalAlignment = Alignment.CenterVertically) {
+fun Number(t: String, v: Int, r: IntRange, step: Int = 1, f: (Int) -> Unit) = Row(verticalAlignment = Alignment.CenterVertically) {
     Text(t, Modifier.weight(1f))
-    IconButton({ f((v - 1).coerceIn(r)) }) { Icon(Icons.Rounded.Remove, "줄이기") }
+    IconButton({ f((v - step).coerceIn(r)) }) { Icon(Icons.Rounded.Remove, "줄이기") }
     Text("$v")
-    IconButton({ f((v + 1).coerceIn(r)) }) { Icon(Icons.Rounded.Add, "늘리기") }
+    IconButton({ f((v + step).coerceIn(r)) }) { Icon(Icons.Rounded.Add, "늘리기") }
 }
 
 @Composable
-fun ViewerOptions() = Box(Modifier.verticalScroll(rememberScrollState()).padding(20.dp, 0.dp, 20.dp, 16.dp).navigationBarsPadding()) { ViewerOptionsPlain() }
+fun ViewerOptions(controls: () -> Unit) = Box(Modifier.verticalScroll(rememberScrollState()).padding(20.dp, 0.dp, 20.dp, 16.dp).navigationBarsPadding()) { ViewerOptionsPlain(controls) }
 
 @Composable
-private fun ViewerOptionsPlain() = Column(Modifier.padding(horizontal = 4.dp)) {
+private fun ViewerOptionsPlain(controls: () -> Unit) = Column(Modifier.padding(horizontal = 4.dp)) {
+    FilledTonalButton(controls, Modifier.fillMaxWidth().padding(vertical = 4.dp)) { Icon(Icons.Rounded.TouchApp, null, Modifier.size(20.dp)); Text("터치 · 버튼 설정", Modifier.padding(start = 8.dp)) }
     Choice("보기 방식", Prefs.mode, listOf("page" to "페이지", "webtoon" to "웹툰(세로 스크롤)")) { Prefs.mode = it }
     Choice("읽기 방향", if (Prefs.rtl) "r" else "l", listOf("l" to "왼쪽 → 오른쪽", "r" to "오른쪽 → 왼쪽")) { Prefs.rtl = it == "r" }
     Choice("양면 보기", Prefs.spread, listOf("off" to "끄기", "auto" to "가로일 때", "on" to "항상")) { Prefs.spread = it }
@@ -458,15 +487,16 @@ private fun ViewerOptionsPlain() = Column(Modifier.padding(horizontal = 4.dp)) {
     Switch("여백 자동 잘라내기", Prefs.crop) { Prefs.crop = it }
     Switch("양면에서 표지는 한 장으로", Prefs.coverAlone) { Prefs.coverAlone = it }
     Switch("페이지 전환 효과", Prefs.animatePage) { Prefs.animatePage = it }
-    Switch("좌우 탭으로 넘기기", Prefs.tapZones) { Prefs.tapZones = it }
-    Switch("두 번 탭해서 확대", Prefs.doubleTapZoom, "켜면 탭 반응이 약간 늦어집니다") { Prefs.doubleTapZoom = it }
-    Switch("볼륨 키로 넘기기", Prefs.volumeKeys) { Prefs.volumeKeys = it }
     Switch("왼쪽 가장자리를 밀어 밝기 조절", Prefs.edgeBrightness) { Prefs.edgeBrightness = it }
     if (Prefs.brightness >= 0) TextButton({ Prefs.brightness = -1 }) { Text("시스템 밝기로 되돌리기") }
     Switch("화면 켜짐 유지", Prefs.keepOn) { Prefs.keepOn = it }
     Switch("쪽 번호 표시", Prefs.showInfo) { Prefs.showInfo = it }
+    Switch("시계와 배터리 표시", Prefs.showClock) { Prefs.showClock = it }
     Switch("끝나면 다음 책 열기", Prefs.autoNext) { Prefs.autoNext = it }
     Switch("항상 첫 쪽부터 보기", Prefs.alwaysFirst) { Prefs.alwaysFirst = it }
+    Number("블루라이트 줄이기(%)", Prefs.blueLight, 0..100, 10) { Prefs.blueLight = it }
+    Number("이미지 밝기 보정", Prefs.light, -50..50, 5) { Prefs.light = it }
+    Number("이미지 대비 보정", Prefs.contrast, -50..50, 5) { Prefs.contrast = it }
     Number("페이지 간격", Prefs.gap, 0..40) { Prefs.gap = it }
     Number("슬라이드쇼 간격(초)", Prefs.slideSeconds, 1..60) { Prefs.slideSeconds = it }
 }
@@ -474,6 +504,18 @@ private fun ViewerOptionsPlain() = Column(Modifier.padding(horizontal = 4.dp)) {
 @Composable
 fun SettingsScreen(app: AppState) = Page(app, "설정") { m ->
     val c = LocalContext.current
+    var restore by remember { mutableStateOf<android.net.Uri?>(null) }
+    val save = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.CreateDocument("application/json")) { u ->
+        if (u != null) app.io("백업했습니다", "백업") { c.contentResolver.openOutputStream(u, "wt")!!.use { it.write(com.gemi.viewer.data.Backup.export().toByteArray()) } }
+    }
+    val load = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenDocument()) { restore = it }
+    restore?.let { u ->
+        AlertDialog({ restore = null }, title = { Text("백업을 불러올까요?") }, text = { Text("이 기기의 설정, 책장, 읽은 위치, 북마크, 서버 목록이 백업 내용으로 바뀝니다. 서버 비밀번호는 다시 넣어야 할 수 있습니다.") },
+            confirmButton = { TextButton({ restore = null; app.io("백업을 불러왔습니다", "백업 불러오기") {
+                com.gemi.viewer.data.Backup.import(c.contentResolver.openInputStream(u)!!.use { it.readBytes() }.decodeToString())
+                Vfs.reset(); app.listings.evictAll(); app.scanned = false; Report.refreshServers()
+            } }) { Text("불러오기") } }, dismissButton = { TextButton({ restore = null }) { Text("취소") } })
+    }
     Column(m.verticalScroll(rememberScrollState()).padding(horizontal = 16.dp), Arrangement.spacedBy(8.dp)) {
         Group("일반", 16.dp) {
             Choice("테마", Prefs.theme, listOf("system" to "시스템", "light" to "밝게", "dark" to "어둡게")) { Prefs.theme = it }
@@ -488,7 +530,18 @@ fun SettingsScreen(app: AppState) = Page(app, "설정") { m ->
             Switch("네트워크 표지 표시", Prefs.netCovers, "느린 연결이면 끄세요") { Prefs.netCovers = it }
             Number("새 책 표시 기간(일)", Prefs.newDays, 0..90) { Prefs.newDays = it }
         }
-        Group("뷰어", 16.dp) { ViewerOptionsPlain() }
+        Group("뷰어", 16.dp) { ViewerOptionsPlain { app.go(Screen.Controls) } }
+        Group("업데이트", 16.dp) { UpdateSettings(app) }
+        Group("보안 · 백업", 16.dp) {
+            Switch("앱 잠금", Prefs.appLock, "열 때 지문이나 기기 비밀번호를 묻습니다") { on ->
+                if (on && !c.getSystemService(android.app.KeyguardManager::class.java).isDeviceSecure) app.toast("먼저 기기에 화면 잠금을 설정하세요") else Prefs.appLock = on
+            }
+            Row(Modifier.padding(top = 4.dp), Arrangement.spacedBy(8.dp)) {
+                FilledTonalButton({ save.launch("GemiViewer-백업.json") }) { Text("백업 저장") }
+                FilledTonalButton({ load.launch(arrayOf("application/json", "application/octet-stream", "text/*")) }) { Text("백업 불러오기") }
+            }
+            Text("설정, 책장, 읽은 위치, 북마크, 서버 목록이 담깁니다. 비밀번호와 토큰은 넣지 않습니다.", Modifier.padding(top = 6.dp), fontSize = 12.sp, lineHeight = 18.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
         Group("저장 공간") { entry("네트워크 책과 표지 캐시 비우기", Icons.Rounded.CleaningServices) { app.io("캐시를 비웠습니다") { clearCache(c) } } }
         Spacer(Modifier.height(24.dp))
     }

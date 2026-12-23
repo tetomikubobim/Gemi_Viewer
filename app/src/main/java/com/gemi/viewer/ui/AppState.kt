@@ -35,6 +35,7 @@ sealed interface Screen {
     data object Settings : Screen
     data object More : Screen
     data object Reports : Screen
+    data object Controls : Screen
     data class Viewer(val item: Item, val page: Int? = null) : Screen
     data class Text(val item: Item, val line: Int? = null) : Screen
 }
@@ -52,7 +53,12 @@ class AppState(app: Application) : AndroidViewModel(app) {
     var job by mutableStateOf<Job?>(null)
     /** 파일이 바뀔 때마다 올라가서 목록을 다시 읽게 한다 */
     var revision by mutableIntStateOf(0)
-    var keyHandler: ((Int) -> Boolean)? = null
+    /** 뷰어가 떠 있을 때 버튼을 받는다: (키 코드, 누르고 있는 중인지) */
+    var keyHandler: ((Int, Boolean) -> Boolean)? = null
+    /** 메뉴가 열려 있으면 십자키로 메뉴 안을 움직일 수 있게 버튼을 넘긴다 */
+    var padPass = false
+    /** 오른쪽 스틱 기울기 */
+    var stick by mutableStateOf(androidx.compose.ui.geometry.Offset.Zero)
     var askPermission: () -> Unit = {}
     /** 최근에 본 폴더 목록. 돌아왔을 때 기다리지 않게 먼저 보여준다. */
     val listings = android.util.LruCache<String, List<Item>>(40)
@@ -85,6 +91,14 @@ class AppState(app: Application) : AndroidViewModel(app) {
 
     private fun viewer(i: Item) = if (i.kind == Kind.TEXT) Screen.Text(i) else Screen.Viewer(i)
     fun read(i: Item, page: Int? = null) = go(if (i.kind == Kind.TEXT) Screen.Text(i, page) else Screen.Viewer(i, page))
+
+    /** L1, R1 으로 아래쪽 탭 옮기기 */
+    fun shiftTab(d: Int) {
+        val roots = listOf(Screen.Shelf(null), Screen.Authors, Screen.Files(lastLocalFolder()), Screen.Network, Screen.More)
+        val at = roots.indexOfFirst { it::class == stack.first()::class }
+        reset(roots[(at + d).mod(roots.size)])
+    }
+    fun work(f: suspend () -> Unit) = viewModelScope.launch { f() }
 
     fun toast(s: String) = Toast.makeText(getApplication(), s, Toast.LENGTH_SHORT).show()
 

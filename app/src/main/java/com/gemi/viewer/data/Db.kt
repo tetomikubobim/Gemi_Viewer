@@ -100,11 +100,27 @@ object Db {
         for (t in listOf("shelf", "progress", "bookmark", "author", "book")) w.delete(t, "uri=? OR substr(uri,1,?)=?", arrayOf(uri, "${uri.length + 1}", "$uri/"))
     }
 
+    fun dump() = org.json.JSONObject().apply {
+        for ((t, cols) in Backup.tables) put(t, org.json.JSONArray(query("SELECT ${cols.joinToString(",")} FROM $t") { c -> org.json.JSONObject().apply { cols.forEachIndexed { i, n -> put(n, if (c.getType(i) == Cursor.FIELD_TYPE_INTEGER) c.getLong(i) else c.getString(i) ?: "") } } }))
+    }
+    /** 지금 내용을 백업으로 바꾼다. 주소와 계정이 같은 서버의 비밀번호는 그대로 살린다. */
+    fun restore(o: org.json.JSONObject) = tx {
+        val old = servers()
+        for ((t, cols) in Backup.tables) {
+            w.delete(t, null, null)
+            for (r in Backup.rows(o.optJSONArray(t))) put(t, ContentValues().apply {
+                cols.forEach { n -> when (val v = r.opt(n)) { is Number -> put(n, v.toLong()); null -> {}; else -> put(n, v.toString()) } }
+                if (t == "server") put("password", Secret.seal(old.firstOrNull { it.type == r.optString("type") && it.host == r.optString("host") && it.user == r.optString("user") }?.password.orEmpty()))
+            })
+        }
+        w.delete("book", null, null)
+    }
+
     private fun tx(f: () -> Unit) { w.beginTransaction(); try { f(); w.setTransactionSuccessful() } finally { w.endTransaction() } }
 }
 
 /** 서버 비밀번호는 기기 키스토어로 암호화해 저장한다. */
-private object Secret {
+internal object Secret {
     private const val ALIAS = "gemi-server"
     private fun key(): SecretKey {
         val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }

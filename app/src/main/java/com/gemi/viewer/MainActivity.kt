@@ -6,7 +6,11 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.view.InputDevice
 import android.view.KeyEvent
+import android.view.MotionEvent
+import android.app.KeyguardManager
+import android.os.SystemClock
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -27,6 +31,10 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.gemi.viewer.data.Keys
+import com.gemi.viewer.data.Pad
+import com.gemi.viewer.data.Update
+import androidx.compose.ui.geometry.Offset
 import com.gemi.viewer.data.Prefs
 import com.gemi.viewer.data.Redact
 import com.gemi.viewer.data.Report
@@ -36,11 +44,14 @@ class MainActivity : ComponentActivity() {
     private val app: AppState by viewModels()
     private var allowed by mutableStateOf(false)
     private var skipped by mutableStateOf(false)
+    private var locked by mutableStateOf(false)
 
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
         enableEdgeToEdge()
-        app.askPermission = ::ask
+        app.askPermission = ::askStorage
+        locked = Prefs.appLock
+        if (b == null) fromNotice(intent)
         setContent {
             val dark = Prefs.theme == "dark" || (Prefs.theme == "system" && isSystemInDarkTheme())
             LaunchedEffect(dark) {
@@ -48,9 +59,12 @@ class MainActivity : ComponentActivity() {
                 val s = if (dark) androidx.activity.SystemBarStyle.dark(t) else androidx.activity.SystemBarStyle.light(t, t)
                 enableEdgeToEdge(s, s)
             }
+            // 최근 앱 화면에 내용이 보이지 않게
+            LaunchedEffect(Prefs.appLock) { if (Build.VERSION.SDK_INT >= 33) setRecentsScreenshotEnabled(!Prefs.appLock) }
             GemiTheme(dark) {
                 Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-                    if (allowed || skipped) Root(app) { finish() } else Permission(::ask) { skipped = true; app.reset(Screen.Network) }
+                    if (locked) { LockScreen(::unlock); LaunchedEffect(Unit) { unlock() } }
+                    else if (allowed || skipped) Root(app) { finish() } else Permission(::askStorage) { skipped = true; app.reset(Screen.Network) }
                 }
             }
         }
@@ -65,14 +79,64 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() { app.askPermission = {}; super.onDestroy() }
 
-    private fun ask() {
+    private fun askStorage() {
         if (Build.VERSION.SDK_INT >= 30) startActivity(Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:$packageName")))
         else requestPermissions(arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE, Manifest.permission.WRITE_EXTERNAL_STORAGE), 1)
     }
 
-    override fun onKeyDown(k: Int, e: KeyEvent) = app.keyHandler?.invoke(k) == true || super.onKeyDown(k, e)
-    override fun onKeyUp(k: Int, e: KeyEvent) =
-        (app.keyHandler != null && Prefs.volumeKeys && (k == KeyEvent.KEYCODE_VOLUME_UP || k == KeyEvent.KEYCODE_VOLUME_DOWN)) || super.onKeyUp(k, e)
+    // ---- 게임패드와 키 ----
+
+    private val hand = android.os.Handler(android.os.Looper.getMainLooper())
+    private val pad = Pad { code, repeat -> app.keyHandler?.invoke(code, repeat) == true }
+    private val again = object : Runnable { override fun run() { if (pad.tilted) { pad.repeatAxes(); hand.postDelayed(this, 250) } } }
+
+    // 화면 요소가 십자키를 먼저 가져가지 않도록 가장 앞에서 받는다
+    override fun dispatchKeyEvent(e: KeyEvent): Boolean {
+        val k = e.keyCode
+        if (app.keyHandler != null && k != KeyEvent.KEYCODE_BACK && e.action != KeyEvent.ACTION_MULTIPLE && pad.key(k, e.action == KeyEvent.ACTION_DOWN, e.repeatCount > 0)) return true
+        if (app.keyHandler == null && !locked && (allowed || skipped) && (k == KeyEvent.KEYCODE_BUTTON_L1 || k == KeyEvent.KEYCODE_BUTTON_R1)) {
+            if (e.action == KeyEvent.ACTION_DOWN && e.repeatCount == 0) app.shiftTab(if (k == KeyEvent.KEYCODE_BUTTON_R1) 1 else -1)
+            return true
+        }
+        return super.dispatchKeyEvent(e)
+    }
+
+    override fun onGenericMotionEvent(e: MotionEvent): Boolean {
+        if (!e.isFromSource(InputDevice.SOURCE_JOYSTICK) || e.action != MotionEvent.ACTION_MOVE || app.keyHandler == null || app.padPass) { release(); return super.onGenericMotionEvent(e) }
+        fun v(a: Int) = e.getAxisValue(a)
+        val was = pad.tilted
+        pad.axis(v(MotionEvent.AXIS_HAT_X), KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT)
+        pad.axis(v(MotionEvent.AXIS_HAT_Y), KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN)
+        pad.axis(v(MotionEvent.AXIS_X), Keys.LS_LEFT, Keys.LS_RIGHT)
+        pad.axis(v(MotionEvent.AXIS_Y), Keys.LS_UP, Keys.LS_DOWN)
+        pad.axis(maxOf(v(MotionEvent.AXIS_LTRIGGER), v(MotionEvent.AXIS_BRAKE)), null, KeyEvent.KEYCODE_BUTTON_L2)
+        pad.axis(maxOf(v(MotionEvent.AXIS_RTRIGGER), v(MotionEvent.AXIS_GAS)), null, KeyEvent.KEYCODE_BUTTON_R2)
+        val x = v(MotionEvent.AXIS_Z); val y = v(MotionEvent.AXIS_RZ)
+        if (Prefs.stickScroll) app.stick = if (x * x + y * y < .04f) Offset.Zero else Offset(x, y)
+        else { pad.axis(x, Keys.RS_LEFT, Keys.RS_RIGHT); pad.axis(y, Keys.RS_UP, Keys.RS_DOWN) }
+        if (pad.tilted && !was) { hand.removeCallbacks(again); hand.postDelayed(again, 450) }
+        return true
+    }
+    private fun release() { pad.reset(); hand.removeCallbacks(again); app.stick = Offset.Zero }
+    override fun onWindowFocusChanged(has: Boolean) { super.onWindowFocusChanged(has); if (!has) release() }
+
+    // ---- 앱 잠금 ----
+
+    private var left = 0L
+    private fun unlock() {
+        @Suppress("DEPRECATION")
+        val i = getSystemService(KeyguardManager::class.java).createConfirmDeviceCredentialIntent("Gemi Viewer", "잠금을 풀어 주세요")
+        if (i == null) locked = false else ask.launch(i) // 기기 잠금을 없앴으면 막을 방법이 없다
+    }
+    private val ask = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult()) { if (it.resultCode == RESULT_OK) { locked = false; left = 0 } }
+    override fun onStop() { super.onStop(); if (!isChangingConfigurations && !locked) left = SystemClock.elapsedRealtime() }
+    override fun onStart() {
+        super.onStart()
+        if (Prefs.appLock && left > 0 && SystemClock.elapsedRealtime() - left > 60_000) locked = true
+    }
+
+    override fun onNewIntent(i: Intent) { super.onNewIntent(i); fromNotice(i) }
+    private fun fromNotice(i: Intent?) { if (i?.getBooleanExtra("update", false) == true) { i.removeExtra("update"); if (Update.latest != null) Update.show = true else app.checkUpdate() } }
 }
 
 @Composable
@@ -93,6 +157,11 @@ private fun Root(app: AppState, finish: () -> Unit) {
         Report.screen = where(s)
         Report.names = Redact.parts(when (s) { is Screen.Shelf -> s.uri; is Screen.Files -> s.uri; is Screen.Viewer -> s.item.uri; is Screen.Text -> s.item.uri; else -> null })
     }
+    if (!reading) UpdateDialog(app)
+    if (Build.VERSION.SDK_INT >= 33 && Update.reachable && Prefs.autoUpdate && !Update.asked && !Update.show) {
+        val push = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.RequestPermission()) {}
+        LaunchedEffect(Unit) { Update.asked = true; push.launch(Manifest.permission.POST_NOTIFICATIONS) }
+    }
     if (Report.unseen && !reading) AlertDialog({ Report.seen() }, title = { Text("지난번에 앱이 갑자기 종료됐습니다") }, text = { Text("오류 로그를 저장해 뒀습니다. 내용을 확인하고 깃헙 이슈로 보낼 수 있습니다.") },
         confirmButton = { TextButton({ Report.seen(); app.go(Screen.Reports) }) { Text("로그 보기") } }, dismissButton = { TextButton({ Report.seen() }) { Text("닫기") } })
     Column {
@@ -107,6 +176,7 @@ private fun Root(app: AppState, finish: () -> Unit) {
                     Screen.Network -> NetworkScreen(app)
                     Screen.More -> MoreScreen(app)
                     Screen.Reports -> ReportsScreen(app)
+                    Screen.Controls -> ControlsScreen(app)
                     Screen.History -> HistoryScreen(app)
                     Screen.Bookmarks -> BookmarksScreen(app)
                     Screen.Settings -> SettingsScreen(app)
@@ -140,7 +210,7 @@ private fun where(s: Screen): String {
     fun at(uri: String?) = if (uri != null && com.gemi.viewer.storage.Paths.isNetwork(uri)) " " + uri.substringBefore(':') else ""
     return when (s) {
         is Screen.Shelf -> "책장" + at(s.uri); is Screen.Files -> "탐색기" + at(s.uri)
-        Screen.Authors, is Screen.Author -> "작가"; Screen.Network -> "네트워크"; Screen.More -> "더보기"; Screen.Reports -> "오류 로그"
+        Screen.Authors, is Screen.Author -> "작가"; Screen.Network -> "네트워크"; Screen.More -> "더보기"; Screen.Reports -> "오류 로그"; Screen.Controls -> "터치·버튼 설정"
         Screen.History -> "히스토리"; Screen.Bookmarks -> "북마크"; Screen.Settings -> "설정"
         is Screen.Viewer -> "뷰어 (${s.item.ext.ifEmpty { "폴더" }}${at(s.item.uri)})"; is Screen.Text -> "텍스트" + at(s.item.uri)
     }

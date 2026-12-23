@@ -10,12 +10,15 @@ android {
         applicationId = "com.gemi.viewer"
         minSdk = 28
         targetSdk = 35
-        versionCode = 3
-        versionName = "0.3.0"
+        versionCode = (findProperty("vc") as String?)?.toInt() ?: 4
+        versionName = (findProperty("vn") as String?) ?: "0.4.0"
+        resValue("string", "update_api", "https://api.github.com/repos/tetomikubobim/Gemi_Viewer/releases/latest")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk { abiFilters += listOf("arm64-v8a") }
     }
     buildTypes {
+        // 디버그판은 실제 릴리스 대신 PC의 시험 서버를 본다 (adb reverse tcp:18081 tcp:18081)
+        debug { resValue("string", "update_api", "http://127.0.0.1:18081/repos/test/releases/latest") }
         release {
             isMinifyEnabled = true
             isShrinkResources = true

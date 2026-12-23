@@ -18,6 +18,7 @@ object Vfs {
     }
 
     fun forget(server: Server) { backends.remove(server.uri) }
+    fun reset() = backends.clear()
 
     /** 화면에 보여줄 경로 */
     fun display(uri: String): String {
