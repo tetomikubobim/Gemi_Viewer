@@ -298,7 +298,7 @@ private fun Reader(app: AppState, b: OpenBook, start: Int) {
         if (zones) {
             val acts = Touch.acts(web, Touch.TAP)
             ZoneMap(Touch.layout(web), Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { zones = false; Prefs.zonesSeen = true } }, mirrored, Color(0x99FFB1C8), Color(0x99171215), { acts[it].label }, 15.sp, Color.White)
-            Text("이렇게 나눠서 누릅니다. 아무 곳이나 누르면 닫힙니다.\n보기 설정 → 터치 · 버튼 설정에서 바꿀 수 있습니다.", Modifier.align(androidx.compose.ui.BiasAlignment(0f, .22f)).padding(24.dp).background(Color(0xF21F191C), RoundedCornerShape(16.dp)).padding(16.dp, 12.dp), Color.White, 13.sp, lineHeight = 20.sp)
+            Text("이렇게 나눠서 누릅니다. 아무 곳이나 누르면 닫힙니다.\n보기 설정 → 터치 · 키 설정에서 바꿀 수 있습니다.", Modifier.align(androidx.compose.ui.BiasAlignment(0f, .22f)).padding(24.dp).background(Color(0xF21F191C), RoundedCornerShape(16.dp)).padding(16.dp, 12.dp), Color.White, 13.sp, lineHeight = 20.sp)
         }
         AnimatedVisibility(bars, Modifier.align(Alignment.TopCenter), fadeIn() + slideInVertically { -it }, fadeOut() + slideOutVertically { -it }) {
             TopAppBar(

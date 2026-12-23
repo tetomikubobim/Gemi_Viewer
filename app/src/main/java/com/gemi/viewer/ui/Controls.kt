@@ -1,6 +1,7 @@
 @file:OptIn(ExperimentalMaterial3Api::class)
 package com.gemi.viewer.ui
 
+import android.view.KeyEvent
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
@@ -15,7 +16,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
@@ -43,9 +43,9 @@ fun ZoneMap(layout: Int, mod: Modifier, mirrored: Boolean = false, line: Color, 
 }
 
 @Composable
-private fun Picker(title: String, now: Act, lens: Boolean, close: () -> Unit, extra: (@Composable () -> Unit)? = null, pick: (Act) -> Unit) = ModalBottomSheet(close, sheetState = rememberModalBottomSheetState(true)) {
+private fun Picker(title: String, now: Act, lens: Boolean, close: () -> Unit, pick: (Act) -> Unit) = ModalBottomSheet(close, sheetState = rememberModalBottomSheetState(true)) {
     LazyColumn(contentPadding = PaddingValues(16.dp, 0.dp, 16.dp, 32.dp)) {
-        item { Text(title, Modifier.padding(8.dp, 0.dp, 8.dp, 8.dp), style = MaterialTheme.typography.titleMedium); extra?.invoke() }
+        item { Text(title, Modifier.padding(8.dp, 0.dp, 8.dp, 8.dp), style = MaterialTheme.typography.titleMedium) }
         // 돋보기는 손가락으로 끌어야 해서 길게 누르기에만 넣는다
         for ((g, l) in Act.entries.filter { lens || it != Act.LENS }.groupBy { it.group }) {
             item { Text(g, Modifier.padding(8.dp, 14.dp, 8.dp, 4.dp), style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary) }
@@ -61,10 +61,10 @@ private fun Picker(title: String, now: Act, lens: Boolean, close: () -> Unit, ex
 @Composable
 fun ControlsScreen(app: AppState) {
     var tab by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("touch") }
-    Page(app, "터치 · 버튼 설정") { m ->
+    Page(app, "터치 · 키 설정") { m ->
         Column(m) {
             SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(16.dp, 0.dp, 16.dp, 8.dp)) {
-                listOf("touch" to "터치 영역", "keys" to "게임패드 · 키").forEachIndexed { i, (k, n) -> SegmentedButton(tab == k, { tab = k }, SegmentedButtonDefaults.itemShape(i, 2)) { Text(n) } }
+                listOf("touch" to "터치 영역", "keys" to "키 연결").forEachIndexed { i, (k, n) -> SegmentedButton(tab == k, { tab = k }, SegmentedButtonDefaults.itemShape(i, 2)) { Text(n) } }
             }
             if (tab == "touch") TouchSettings() else KeySettings(app)
         }
@@ -96,7 +96,7 @@ private fun TouchSettings() {
         TextButton({ Touch.reset(web, gesture) }, Modifier.align(Alignment.End)) { Text("이 모양을 기본값으로") }
         Group(null, 16.dp) {
             Switch("터치 영역 사용", Prefs.tapZones, "끄면 어디를 눌러도 메뉴가 열립니다") { Prefs.tapZones = it }
-            Switch("오른쪽에서 왼쪽으로 읽을 때 좌우 바꾸기", Prefs.mirrorZones, "터치 영역과 ← → 버튼에 함께 적용") { Prefs.mirrorZones = it }
+            Switch("오른쪽에서 왼쪽으로 읽을 때 좌우 바꾸기", Prefs.mirrorZones, "터치 영역과 기본 ← → 키에 적용. 직접 연결한 키는 그대로입니다") { Prefs.mirrorZones = it }
             Number("한 번에 스크롤할 화면 비율(%)", Prefs.scrollPart, 20..100, 5) { Prefs.scrollPart = it }
             Number("돋보기 배율(%)", Prefs.lensZoom, 150..400, 50) { Prefs.lensZoom = it }
         }
@@ -104,62 +104,70 @@ private fun TouchSettings() {
     cell?.let { i -> Picker("동작 고르기", acts[i], gesture == Touch.LONG, { cell = null }) { Touch.set(web, gesture, i, it) } }
 }
 
-private fun padNames() = android.view.InputDevice.getDeviceIds().toList().mapNotNull { android.view.InputDevice.getDevice(it) }.filter { it.supportsSource(android.view.InputDevice.SOURCE_GAMEPAD) && !it.isVirtual }.map { it.name }
-
 @Composable
 private fun KeySettings(app: AppState) {
     val c = MaterialTheme.colorScheme
-    var picked by remember { mutableStateOf<Keys.Key?>(null) }
-    var listening by remember { mutableStateOf(false) }
-    DisposableEffect(listening) {
-        if (listening) app.keyHandler = { code, repeat ->
-            if (!repeat) { picked = (Keys.pad + Keys.stick + Keys.board + Keys.extra()).find { it.code == code } ?: Keys.Key(code, android.view.KeyEvent.keyCodeToString(code).removePrefix("KEYCODE_").replace('_', ' '), Act.NONE); listening = false }
+    var target by remember { mutableStateOf<Act?>(null) }
+    // 지금 쓰지 않는 키는 목록에서 뺀다
+    fun keys(a: Act) = Keys.of(a).filter { !(Prefs.stickScroll && it in Keys.RS_UP..Keys.RS_RIGHT) && (Prefs.volumeKeys || (it != KeyEvent.KEYCODE_VOLUME_UP && it != KeyEvent.KEYCODE_VOLUME_DOWN)) }
+    DisposableEffect(target) {
+        val a = target
+        app.capturing = a != null
+        if (a != null) app.keyHandler = { code, repeat ->
+            if (!repeat) {
+                val old = Keys.act(code)
+                val had = code in keys(a)
+                Prefs.keyMap = Keys.bind(code, a)
+                // 꺼 둔 키를 눌러서 연결했으면 쓰겠다는 뜻이다
+                if (code == KeyEvent.KEYCODE_VOLUME_UP || code == KeyEvent.KEYCODE_VOLUME_DOWN) Prefs.volumeKeys = true
+                if (code in Keys.RS_UP..Keys.RS_RIGHT) Prefs.stickScroll = false
+                app.toast(if (had) "이미 연결된 키입니다: ${Keys.name(code)}" else "${Keys.name(code)} → ${a.label}" + if (old != null && old != Act.NONE && old != a) " (${old.label}에서 옮김)" else "")
+                if (!had) target = null
+            }
             true
         }
-        onDispose { app.keyHandler = null }
+        onDispose { app.keyHandler = null; app.capturing = false }
     }
-    BackHandler(listening) { listening = false }
-    var pads by remember { mutableStateOf(padNames()) }
-    val input = androidx.compose.ui.platform.LocalContext.current.getSystemService(android.hardware.input.InputManager::class.java)
-    DisposableEffect(Unit) {
-        val l = object : android.hardware.input.InputManager.InputDeviceListener {
-            override fun onInputDeviceAdded(id: Int) { pads = padNames() }
-            override fun onInputDeviceRemoved(id: Int) { pads = padNames() }
-            override fun onInputDeviceChanged(id: Int) { pads = padNames() }
+    BackHandler(target != null) { target = null }
+    Box(Modifier.fillMaxSize()) {
+        LazyColumn(contentPadding = PaddingValues(16.dp, 0.dp, 16.dp, 24.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            item { Text("기능을 누른 다음 연결할 키를 누르세요. 키보드, 블루투스 리모컨, 페달, 게임패드, 볼륨 키 등 어떤 키든 됩니다.", Modifier.padding(8.dp, 4.dp), fontSize = 13.sp, lineHeight = 20.sp, color = c.onSurfaceVariant) }
+            // 돋보기는 손가락으로 끌어야 해서 키에는 넣지 않는다
+            for ((g, l) in Act.entries.filter { it != Act.NONE && it != Act.LENS }.groupBy { it.group }) item(g) {
+                Group(g) { l.forEach { a ->
+                    val k = keys(a)
+                    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable { target = a }.padding(12.dp, 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(a.label, Modifier.weight(1f).padding(end = 12.dp))
+                        Text(if (k.isEmpty()) "키 없음" else k.joinToString(", ") { Keys.name(it) }, Modifier.weight(1.1f), color = if (k.isEmpty()) c.outline else c.primary, fontSize = 13.sp, lineHeight = 18.sp, textAlign = TextAlign.End)
+                    }
+                } }
+            }
+            item { Group(null, 16.dp) {
+                Switch("볼륨 키 사용", Prefs.volumeKeys, "끄면 원래대로 소리를 조절합니다") { Prefs.volumeKeys = it }
+                Switch("오른쪽 스틱으로 부드럽게 스크롤", Prefs.stickScroll, "끄면 오른쪽 스틱도 기능에 연결할 수 있습니다") { Prefs.stickScroll = it }
+            } }
+            item { Row(Modifier.fillMaxWidth(), Arrangement.End) { TextButton({ Prefs.keyMap = "" }) { Text("모든 키를 기본값으로") } } }
         }
-        input.registerInputDeviceListener(l, null)
-        onDispose { input.unregisterInputDeviceListener(l) }
-    }
-    @Composable fun row(k: Keys.Key) = Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable { picked = k }.padding(12.dp, 12.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(k.name, Modifier.weight(1f)); Text((Keys.act(k.code) ?: Act.NONE).label, color = if ((Keys.act(k.code) ?: Act.NONE) == Act.NONE) c.outline else c.primary, fontSize = 14.sp)
-    }
-    LazyColumn(contentPadding = PaddingValues(16.dp, 0.dp, 16.dp, 24.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        item {
-            Surface({ listening = !listening }, shape = RoundedCornerShape(20.dp), color = if (listening) c.primaryContainer else c.surfaceContainerLow) {
-                Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Rounded.SportsEsports, null, tint = c.primary)
-                    Column(Modifier.padding(start = 14.dp)) {
-                        Text(if (listening) "바꿀 버튼을 누르세요…" else "버튼을 눌러서 찾기", fontWeight = FontWeight.Medium)
-                        Text(if (pads.isEmpty()) "연결된 게임패드가 없습니다. 표에 없는 버튼도 눌러서 추가할 수 있습니다." else pads.joinToString(), fontSize = 12.sp, lineHeight = 17.sp, color = c.onSurfaceVariant)
+        // 대화상자를 쓰면 키가 그쪽 창으로 가 버리므로 같은 화면 위에 겹친다
+        target?.let { a ->
+            Box(Modifier.fillMaxSize().background(Color(0x99000000)).clickable(remember { androidx.compose.foundation.interaction.MutableInteractionSource() }, null) { target = null }, Alignment.Center) {
+                Surface(Modifier.padding(24.dp).widthIn(max = 420.dp).fillMaxWidth().clickable(remember { androidx.compose.foundation.interaction.MutableInteractionSource() }, null) {}, RoundedCornerShape(28.dp), c.surfaceContainerHigh) {
+                    Column(Modifier.padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                        Icon(Icons.Rounded.Keyboard, null, Modifier.size(36.dp), c.primary)
+                        Text(a.label, Modifier.padding(top = 10.dp), style = MaterialTheme.typography.titleLarge)
+                        Text("연결할 키를 누르세요", Modifier.padding(top = 6.dp), color = c.onSurfaceVariant)
+                        val k = keys(a)
+                        if (k.isNotEmpty()) {
+                            Text("지금 연결된 키 (누르면 해제)", Modifier.padding(top = 20.dp, bottom = 4.dp), fontSize = 12.sp, color = c.onSurfaceVariant)
+                            @OptIn(ExperimentalLayoutApi::class)
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)) {
+                                k.forEach { code -> InputChip(true, { Prefs.keyMap = Keys.unbind(code) }, { Text(Keys.name(code)) }, trailingIcon = { Icon(Icons.Rounded.Close, "해제", Modifier.size(16.dp)) }) }
+                            }
+                        }
+                        TextButton({ target = null }, Modifier.padding(top = 12.dp)) { Text("닫기") }
                     }
                 }
             }
         }
-        item { Group("게임패드") { Keys.pad.forEach { row(it) } } }
-        item { Group("스틱") {
-            Box(Modifier.padding(horizontal = 12.dp)) { Switch("오른쪽 스틱으로 부드럽게 스크롤", Prefs.stickScroll, "끄면 방향마다 동작을 지정할 수 있습니다") { Prefs.stickScroll = it } }
-            Keys.stick.filter { !Prefs.stickScroll || it.code < Keys.RS_UP }.forEach { row(it) }
-        } }
-        item { Group("볼륨 키 · 키보드 · 리모컨") {
-            Box(Modifier.padding(horizontal = 12.dp)) { Switch("볼륨 키 사용", Prefs.volumeKeys, "끄면 원래대로 소리를 조절합니다") { Prefs.volumeKeys = it } }
-            Keys.board.forEach { row(it) }
-        } }
-        val extra = Keys.extra()
-        if (extra.isNotEmpty()) item { Group("추가한 버튼") { extra.forEach { row(it) } } }
-        item { Row(Modifier.fillMaxWidth(), Arrangement.End) { TextButton({ Prefs.keyMap = "" }) { Text("버튼을 모두 기본값으로") } } }
-    }
-    picked?.let { k ->
-        Picker(k.name, Keys.act(k.code) ?: Act.NONE, false, { picked = null },
-            if (Keys.known(k.code) || Keys.act(k.code) == null) null else ({ TextButton({ Keys.remove(k.code); picked = null }) { Text("이 버튼 빼기") } })) { Keys.set(k.code, it) }
     }
 }

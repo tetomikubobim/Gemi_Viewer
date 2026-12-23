@@ -91,9 +91,12 @@ class MainActivity : ComponentActivity() {
     private val again = object : Runnable { override fun run() { if (pad.tilted) { pad.repeatAxes(); hand.postDelayed(this, 250) } } }
 
     // 화면 요소가 십자키를 먼저 가져가지 않도록 가장 앞에서 받는다
+    private val held = mutableSetOf<Int>()
     override fun dispatchKeyEvent(e: KeyEvent): Boolean {
-        val k = e.keyCode
-        if (app.keyHandler != null && k != KeyEvent.KEYCODE_BACK && e.action != KeyEvent.ACTION_MULTIPLE && pad.key(k, e.action == KeyEvent.ACTION_DOWN, e.repeatCount > 0)) return true
+        val k = if (e.keyCode == KeyEvent.KEYCODE_UNKNOWN && e.scanCode > 0) Keys.SCAN + e.scanCode else e.keyCode
+        // 누를 때 처리한 키는 뗄 때까지 삼킨다. 그사이 화면이 바뀌면 뒤에 있는 버튼이 눌린다.
+        if (app.keyHandler == null && k in held) { if (e.action == KeyEvent.ACTION_UP) { held -= k; pad.reset() }; return true }
+        if (app.keyHandler != null && k != KeyEvent.KEYCODE_BACK && e.action != KeyEvent.ACTION_MULTIPLE && pad.key(k, e.action == KeyEvent.ACTION_DOWN, e.repeatCount > 0)) { if (e.action == KeyEvent.ACTION_DOWN) held += k else held -= k; return true }
         if (app.keyHandler == null && !locked && (allowed || skipped) && (k == KeyEvent.KEYCODE_BUTTON_L1 || k == KeyEvent.KEYCODE_BUTTON_R1)) {
             if (e.action == KeyEvent.ACTION_DOWN && e.repeatCount == 0) app.shiftTab(if (k == KeyEvent.KEYCODE_BUTTON_R1) 1 else -1)
             return true
@@ -112,13 +115,13 @@ class MainActivity : ComponentActivity() {
         pad.axis(maxOf(v(MotionEvent.AXIS_LTRIGGER), v(MotionEvent.AXIS_BRAKE)), null, KeyEvent.KEYCODE_BUTTON_L2)
         pad.axis(maxOf(v(MotionEvent.AXIS_RTRIGGER), v(MotionEvent.AXIS_GAS)), null, KeyEvent.KEYCODE_BUTTON_R2)
         val x = v(MotionEvent.AXIS_Z); val y = v(MotionEvent.AXIS_RZ)
-        if (Prefs.stickScroll) app.stick = if (x * x + y * y < .04f) Offset.Zero else Offset(x, y)
+        if (Prefs.stickScroll && !app.capturing) app.stick = if (x * x + y * y < .04f) Offset.Zero else Offset(x, y)
         else { pad.axis(x, Keys.RS_LEFT, Keys.RS_RIGHT); pad.axis(y, Keys.RS_UP, Keys.RS_DOWN) }
         if (pad.tilted && !was) { hand.removeCallbacks(again); hand.postDelayed(again, 450) }
         return true
     }
     private fun release() { pad.reset(); hand.removeCallbacks(again); app.stick = Offset.Zero }
-    override fun onWindowFocusChanged(has: Boolean) { super.onWindowFocusChanged(has); if (!has) release() }
+    override fun onWindowFocusChanged(has: Boolean) { super.onWindowFocusChanged(has); if (!has) { release(); held.clear() } }
 
     // ---- 앱 잠금 ----
 
@@ -143,8 +146,8 @@ class MainActivity : ComponentActivity() {
 private fun Permission(ask: () -> Unit, skip: () -> Unit) = Column(Modifier.fillMaxSize().systemBarsPadding().padding(32.dp), Arrangement.Center, Alignment.CenterHorizontally) {
     Logo(132.dp)
     Text("Gemi Viewer", Modifier.padding(top = 24.dp), style = MaterialTheme.typography.headlineMedium)
-    Text("폰에 있는 책을 읽고 정리하려면\n모든 파일 접근 권한이 필요합니다", Modifier.padding(0.dp, 12.dp, 0.dp, 32.dp), color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center, lineHeight = 24.sp)
-    Button(ask, Modifier.fillMaxWidth().height(52.dp)) { Text("권한 허용하기") }
+    Text("기기에 있는 책을 읽고 정리하려면\n모든 파일 접근 권한이 필요합니다", Modifier.padding(0.dp, 12.dp, 0.dp, 32.dp), color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center, lineHeight = 24.sp)
+    Button(ask, Modifier.widthIn(max = 420.dp).fillMaxWidth().height(52.dp)) { Text("권한 허용하기") }
     TextButton(skip, Modifier.padding(top = 4.dp)) { Text("네트워크만 쓰기") }
 }
 
@@ -210,7 +213,7 @@ private fun where(s: Screen): String {
     fun at(uri: String?) = if (uri != null && com.gemi.viewer.storage.Paths.isNetwork(uri)) " " + uri.substringBefore(':') else ""
     return when (s) {
         is Screen.Shelf -> "책장" + at(s.uri); is Screen.Files -> "탐색기" + at(s.uri)
-        Screen.Authors, is Screen.Author -> "작가"; Screen.Network -> "네트워크"; Screen.More -> "더보기"; Screen.Reports -> "오류 로그"; Screen.Controls -> "터치·버튼 설정"
+        Screen.Authors, is Screen.Author -> "작가"; Screen.Network -> "네트워크"; Screen.More -> "더보기"; Screen.Reports -> "오류 로그"; Screen.Controls -> "터치·키 설정"
         Screen.History -> "히스토리"; Screen.Bookmarks -> "북마크"; Screen.Settings -> "설정"
         is Screen.Viewer -> "뷰어 (${s.item.ext.ifEmpty { "폴더" }}${at(s.item.uri)})"; is Screen.Text -> "텍스트" + at(s.item.uri)
     }

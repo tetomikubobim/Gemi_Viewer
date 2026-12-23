@@ -91,7 +91,7 @@ fun MoreScreen(app: AppState) = Page(app, "더보기") { m ->
             entry("히스토리", Icons.Rounded.History) { app.go(Screen.History) }
             entry("북마크", Icons.Rounded.Bookmarks) { app.go(Screen.Bookmarks) }
             entry("설정", Icons.Rounded.Settings) { app.go(Screen.Settings) }
-            entry("터치 · 버튼 설정", Icons.Rounded.SportsEsports) { app.go(Screen.Controls) }
+            entry("터치 · 키 설정", Icons.Rounded.SportsEsports) { app.go(Screen.Controls) }
         }
         val logs = remember(Report.revision) { Report.count() }
         Group(null) { entry("오류 로그", Icons.Rounded.BugReport, if (logs > 0) "${logs}건" else null) { app.go(Screen.Reports) }
@@ -476,7 +476,7 @@ fun ViewerOptions(controls: () -> Unit) = Box(Modifier.verticalScroll(rememberSc
 
 @Composable
 private fun ViewerOptionsPlain(controls: () -> Unit) = Column(Modifier.padding(horizontal = 4.dp)) {
-    FilledTonalButton(controls, Modifier.fillMaxWidth().padding(vertical = 4.dp)) { Icon(Icons.Rounded.TouchApp, null, Modifier.size(20.dp)); Text("터치 · 버튼 설정", Modifier.padding(start = 8.dp)) }
+    FilledTonalButton(controls, Modifier.fillMaxWidth().padding(vertical = 4.dp)) { Icon(Icons.Rounded.TouchApp, null, Modifier.size(20.dp)); Text("터치 · 키 설정", Modifier.padding(start = 8.dp)) }
     Choice("보기 방식", Prefs.mode, listOf("page" to "페이지", "webtoon" to "웹툰(세로 스크롤)")) { Prefs.mode = it }
     Choice("읽기 방향", if (Prefs.rtl) "r" else "l", listOf("l" to "왼쪽 → 오른쪽", "r" to "오른쪽 → 왼쪽")) { Prefs.rtl = it == "r" }
     Choice("양면 보기", Prefs.spread, listOf("off" to "끄기", "auto" to "가로일 때", "on" to "항상")) { Prefs.spread = it }

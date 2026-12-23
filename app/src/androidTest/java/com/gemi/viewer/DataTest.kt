@@ -33,7 +33,7 @@ class DataTest {
         val id = Db.save(Server(0, "smb", "집", "nas.local", 445, user = "me", password = "s3cret"))
         val book = Item("smb://$id/책/[홍] 바다 'x'.zip", "[홍] 바다 'x'.zip", false, 1234567890123, 99)
         Db.addShelf("smb://$id/책"); Db.saveProgress(book, 7, 30); Db.addBookmark(book, 3); Db.setAuthor(book.uri, "홍")
-        Prefs.rtl = true; Prefs.scrollPart = 55; Prefs.appLock = true; Touch.set(false, Touch.TAP, 0, Act.FWD5); Keys.set(131, Act.NEXT_BOOK)
+        Prefs.rtl = true; Prefs.scrollPart = 55; Prefs.appLock = true; Touch.set(false, Touch.TAP, 0, Act.FWD5); Prefs.keyMap = Keys.bind(131, Act.NEXT_BOOK)
         val text = Backup.export()
         assertFalse("비밀번호가 백업에 들어감", "s3cret" in text)
 
@@ -44,7 +44,7 @@ class DataTest {
         assertEquals(book to 7, Db.history().single().let { it.item to it.page }); assertEquals(3, Db.bookmarks().single().page); assertEquals("홍", Db.authorOverrides()[book.uri])
         Db.servers().single().let { assertEquals("집", it.name); assertEquals("같은 서버의 비밀번호는 살아 있어야", "s3cret", it.password) }
         assertTrue(Prefs.rtl); assertEquals(55, Prefs.scrollPart); assertFalse("잠금은 옮기지 않는다", Prefs.appLock)
-        assertEquals(Act.FWD5, Touch.act(false, Touch.TAP, 0)); assertEquals(Act.NEXT_BOOK, Keys.act(131)); assertEquals(listOf(131), Keys.extra().map { it.code })
+        assertEquals(Act.FWD5, Touch.act(false, Touch.TAP, 0)); assertEquals(Act.NEXT_BOOK, Keys.act(131))
         // 오른쪽에서 왼쪽으로 읽으면 좌우 버튼이 바뀐다
         assertEquals(Act.PREV, Keys.act(android.view.KeyEvent.KEYCODE_DPAD_RIGHT, true)); assertEquals(Act.NEXT, Keys.act(Keys.LS_LEFT, true))
         Touch.reset(false, Touch.TAP); assertEquals(Act.PREV_BOOK, Touch.act(false, Touch.TAP, 0))

@@ -86,8 +86,8 @@ object Keys {
 
     class Key(val code: Int, val name: String, val act: Act)
     val pad = listOf(
-        Key(KEYCODE_DPAD_LEFT, "십자키 ←", Act.PREV), Key(KEYCODE_DPAD_RIGHT, "십자키 →", Act.NEXT),
-        Key(KEYCODE_DPAD_UP, "십자키 ↑", Act.UP), Key(KEYCODE_DPAD_DOWN, "십자키 ↓", Act.DOWN),
+        Key(KEYCODE_DPAD_LEFT, "방향키 ←", Act.PREV), Key(KEYCODE_DPAD_RIGHT, "방향키 →", Act.NEXT),
+        Key(KEYCODE_DPAD_UP, "방향키 ↑", Act.UP), Key(KEYCODE_DPAD_DOWN, "방향키 ↓", Act.DOWN),
         Key(KEYCODE_BUTTON_A, "A (✕)", Act.NEXT), Key(KEYCODE_BUTTON_B, "B (○)", Act.CLOSE),
         Key(KEYCODE_BUTTON_X, "X (□)", Act.PREV), Key(KEYCODE_BUTTON_Y, "Y (△)", Act.MENU),
         Key(KEYCODE_BUTTON_L1, "L1 (LB)", Act.BACK10), Key(KEYCODE_BUTTON_R1, "R1 (RB)", Act.FWD10),
@@ -108,14 +108,20 @@ object Keys {
     private val all = (pad + stick + board).associateBy { it.code }
     private val swap = listOf(KEYCODE_DPAD_LEFT to KEYCODE_DPAD_RIGHT, LS_LEFT to LS_RIGHT, RS_LEFT to RS_RIGHT).flatMap { (a, b) -> listOf(a to b, b to a) }.toMap()
 
-    /** 표에 없는데 사용자가 직접 추가한 버튼 */
-    fun extra() = Saved.parse(Prefs.keyMap).keys.mapNotNull { it.toIntOrNull() }.filter { it !in all }.map { Key(it, keyCodeToString(it).removePrefix("KEYCODE_").replace('_', ' '), Act.NONE) }
-    fun known(code: Int) = code in all
-    fun act(code: Int): Act? = Act.of(Saved.parse(Prefs.keyMap)["$code"]) ?: all[code]?.act
-    /** 오른쪽에서 왼쪽으로 읽을 때는 ← 와 → 를 바꾼다 */
-    fun act(code: Int, mirrored: Boolean) = act(if (mirrored) swap[code] ?: code else code)
-    fun set(code: Int, a: Act) { Prefs.keyMap = Saved.put(Prefs.keyMap, "$code", a) }
-    fun remove(code: Int) { Prefs.keyMap = Saved.write(Saved.parse(Prefs.keyMap) - "$code") }
+    /** 키 코드가 없는(0) 버튼은 하드웨어 번호로 구분한다 */
+    const val SCAN = 20000
+
+    fun name(code: Int) = all[code]?.name ?: if (code > SCAN) "버튼 #${code - SCAN}" else keyCodeToString(code).removePrefix("KEYCODE_").replace('_', ' ')
+    fun act(code: Int, saved: String = Prefs.keyMap): Act? = Act.of(Saved.parse(saved)["$code"]) ?: all[code]?.act
+    /** 오른쪽에서 왼쪽으로 읽을 때는 기본 ← 와 → 를 바꾼다. 직접 연결한 키는 연결한 그대로 동작한다. */
+    fun act(code: Int, mirrored: Boolean, saved: String = Prefs.keyMap): Act? =
+        if (mirrored && code in swap && "$code" !in Saved.parse(saved)) all[swap[code]]?.act else act(code, saved)
+
+    /** 이 기능에 연결된 키들. 한 기능에 여러 개를 걸 수 있다. */
+    fun of(a: Act, saved: String = Prefs.keyMap): List<Int> = (all.keys + Saved.parse(saved).keys.mapNotNull { it.toIntOrNull() }).distinct().filter { act(it, saved) == a }
+    /** 키 하나는 한 기능에만 연결된다. 다른 기능에 있던 키면 옮겨온다. */
+    fun bind(code: Int, a: Act, saved: String = Prefs.keyMap) = Saved.put(saved, "$code", a)
+    fun unbind(code: Int, saved: String = Prefs.keyMap) = if (code in all) Saved.put(saved, "$code", Act.NONE) else Saved.write(Saved.parse(saved) - "$code")
 }
 
 /**

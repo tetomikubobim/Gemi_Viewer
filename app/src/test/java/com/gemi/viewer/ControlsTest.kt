@@ -61,6 +61,21 @@ class ControlsTest {
         assertFalse(p.key(96, true, false)); assertFalse(p.key(96, true, true)); assertFalse(p.key(96, false, false))
     }
 
+    @Test fun functionTakesAnyNumberOfKeys() {
+        val r1 = KeyEvent.KEYCODE_BUTTON_R1; val f1 = KeyEvent.KEYCODE_F1; val odd = Keys.SCAN + 77
+        assertTrue(KeyEvent.KEYCODE_PAGE_DOWN in Keys.of(Act.NEXT, "")); assertEquals(emptyList<Int>(), Keys.of(Act.SHARE, ""))
+        var s = Keys.bind(f1, Act.SHARE, ""); s = Keys.bind(odd, Act.SHARE, s); s = Keys.bind(r1, Act.SHARE, s)
+        assertEquals(setOf(f1, odd, r1), Keys.of(Act.SHARE, s).toSet())
+        assertFalse("다른 기능에서 옮겨와야", r1 in Keys.of(Act.FWD10, s))
+        s = Keys.unbind(f1, s); s = Keys.unbind(r1, s)
+        assertEquals(listOf(odd), Keys.of(Act.SHARE, s)); assertEquals("기본 키를 해제하면 꺼진 채로", Act.NONE, Keys.act(r1, s)); assertNull(Keys.act(f1, s))
+        s = Keys.bind(r1, Act.FWD10, s); assertTrue(r1 in Keys.of(Act.FWD10, s))
+        val left = KeyEvent.KEYCODE_DPAD_LEFT
+        assertEquals(Act.NEXT, Keys.act(left, true, "")); assertEquals(Act.PREV, Keys.act(left, false, ""))
+        for (a in listOf(Act.PREV, Act.SHARE)) assertEquals("직접 연결한 키는 읽는 방향과 상관없이 그대로", a, Keys.act(left, true, Keys.bind(left, a, "")))
+        assertEquals("버튼 #77", Keys.name(odd))
+    }
+
     @Test fun versions() {
         assertTrue(Update.newer("0.4.1", "0.4.0")); assertTrue(Update.newer("v0.10.0", "0.9.9")); assertTrue(Update.newer("1.0", "0.9.9"))
         assertFalse(Update.newer("0.4.0", "0.4.0")); assertFalse(Update.newer("0.4", "0.4.0")); assertFalse(Update.newer("0.3.9", "0.4.0"))

@@ -57,6 +57,8 @@ class AppState(app: Application) : AndroidViewModel(app) {
     var keyHandler: ((Int, Boolean) -> Boolean)? = null
     /** 메뉴가 열려 있으면 십자키로 메뉴 안을 움직일 수 있게 버튼을 넘긴다 */
     var padPass = false
+    /** 키 설정에서 연결할 키를 기다리는 중 */
+    var capturing = false
     /** 오른쪽 스틱 기울기 */
     var stick by mutableStateOf(androidx.compose.ui.geometry.Offset.Zero)
     var askPermission: () -> Unit = {}

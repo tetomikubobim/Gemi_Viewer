@@ -10,8 +10,8 @@ android {
         applicationId = "com.gemi.viewer"
         minSdk = 28
         targetSdk = 35
-        versionCode = (findProperty("vc") as String?)?.toInt() ?: 4
-        versionName = (findProperty("vn") as String?) ?: "0.4.0"
+        versionCode = (findProperty("vc") as String?)?.toInt() ?: 5
+        versionName = (findProperty("vn") as String?) ?: "0.4.1"
         resValue("string", "update_api", "https://api.github.com/repos/tetomikubobim/Gemi_Viewer/releases/latest")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk { abiFilters += listOf("arm64-v8a") }
