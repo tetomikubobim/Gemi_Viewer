@@ -132,9 +132,10 @@ class MainActivity : ComponentActivity() {
         if (i == null) locked = false else ask.launch(i) // 기기 잠금을 없앴으면 막을 방법이 없다
     }
     private val ask = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult()) { if (it.resultCode == RESULT_OK) { locked = false; left = 0 } }
-    override fun onStop() { super.onStop(); if (!isChangingConfigurations && !locked) left = SystemClock.elapsedRealtime() }
+    override fun onStop() { super.onStop(); if (com.gemi.viewer.data.Sync.dirty) com.gemi.viewer.data.Sync.soon(); if (!isChangingConfigurations && !locked) left = SystemClock.elapsedRealtime() }
     override fun onStart() {
         super.onStart()
+        com.gemi.viewer.data.Sync.soon()
         if (Prefs.appLock && left > 0 && SystemClock.elapsedRealtime() - left > 60_000) locked = true
     }
 
@@ -161,6 +162,8 @@ private fun Root(app: AppState, finish: () -> Unit) {
         Report.names = Redact.parts(when (s) { is Screen.Shelf -> s.uri; is Screen.Files -> s.uri; is Screen.Viewer -> s.item.uri; is Screen.Text -> s.item.uri; else -> null })
     }
     if (!reading) UpdateDialog(app)
+    // 책을 덮으면 읽던 위치를 바로 보낸다
+    LaunchedEffect(reading) { if (!reading && com.gemi.viewer.data.Sync.dirty) com.gemi.viewer.data.Sync.soon() }
     if (Build.VERSION.SDK_INT >= 33 && Update.reachable && Prefs.autoUpdate && !Update.asked && !Update.show) {
         val push = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.RequestPermission()) {}
         LaunchedEffect(Unit) { Update.asked = true; push.launch(Manifest.permission.POST_NOTIFICATIONS) }

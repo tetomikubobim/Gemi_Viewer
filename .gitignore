@@ -16,3 +16,8 @@ keystore.properties
 *.aab
 
 .claude/
+
+# 서명 키. 공개 저장소에 절대 올리지 않는다
+/서명키-백업/
+*.keystore
+*.jks

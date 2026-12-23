@@ -62,6 +62,42 @@ object CropBorders : Transformation {
     }
 }
 
+/** 흐린 스캔본의 윤곽을 또렷하게 한다. n 은 1~3 */
+class Sharpen(private val n: Int) : Transformation {
+    override val cacheKey = "sharp$n"
+    override suspend fun transform(input: Bitmap, size: coil.size.Size): Bitmap {
+        val src = if (input.config == Bitmap.Config.ARGB_8888) input else input.copy(Bitmap.Config.ARGB_8888, false)
+        val w = src.width; val h = src.height
+        if (w < 3 || h < 3) return input
+        val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        var up = IntArray(w); var mid = IntArray(w); var down = IntArray(w); val row = IntArray(w)
+        src.getPixels(mid, 0, w, 0, 0, w, 1); mid.copyInto(up)
+        for (y in 0 until h) {
+            if (y + 1 < h) src.getPixels(down, 0, w, 0, y + 1, w, 1) else mid.copyInto(down)
+            sharpenRow(up, mid, down, row, n * 48)
+            out.setPixels(row, 0, w, 0, y, w, 1)
+            val t = up; up = mid; mid = down; down = t
+        }
+        return out
+    }
+}
+
+/** 이웃과의 차이를 a/256 만큼 더한다 */
+internal fun sharpenRow(up: IntArray, mid: IntArray, down: IntArray, out: IntArray, a: Int) {
+    val w = mid.size
+    for (x in 0 until w) {
+        val c = mid[x]; val l = mid[if (x > 0) x - 1 else 0]; val r = mid[if (x < w - 1) x + 1 else w - 1]; val u = up[x]; val d = down[x]
+        var p = c and (0xFF shl 24)
+        var s = 16
+        while (s >= 0) {
+            val v = c shr s and 255
+            p = p or ((v + (a * (4 * v - (l shr s and 255) - (r shr s and 255) - (u shr s and 255) - (d shr s and 255)) shr 8)).coerceIn(0, 255) shl s)
+            s -= 8
+        }
+        out[x] = p
+    }
+}
+
 class OpenBook(private val ctx: Context, val item: Item, val book: Book) {
     val session = "${Books.key(item)}-${counter.incrementAndGet()}"
     // 앞뒤 페이지 원본을 들고 있어 움짤도 넘기자마자 재생된다

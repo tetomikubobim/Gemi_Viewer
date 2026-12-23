@@ -9,9 +9,11 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.gemi.viewer.data.Authors
 import com.gemi.viewer.data.Db
 import com.gemi.viewer.data.Natural
 import com.gemi.viewer.data.Prefs
+import com.gemi.viewer.data.Progress
 import com.gemi.viewer.data.Redact
 import com.gemi.viewer.data.Report
 import com.gemi.viewer.storage.FileJob
@@ -76,6 +78,10 @@ class AppState(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** 책장 작가순에 쓰는 파일별 작가. 화면을 다시 열 때 순서가 흔들리지 않게 남겨 둔다. */
+    var authors by mutableStateOf<Map<String, String>>(emptyMap())
+    /** 책장 거르기: 0 전체, 1 안 읽음, 2 읽는 중, 3 다 읽음. 책이 사라진 것으로 오해하지 않게 앱을 켤 때마다 전체로 돌아간다. */
+    var readFilter by mutableIntStateOf(0)
     val screen get() = stack.last()
     fun go(s: Screen) { stack += s }
     fun reset(s: Screen) { stack.clear(); stack += s }
@@ -170,10 +176,11 @@ fun message(e: Throwable): String = when (e) {
     is jcifs.smb.SmbAuthException -> "로그인에 실패했습니다"
     is java.net.UnknownHostException, is java.net.ConnectException, is java.net.SocketTimeoutException -> "서버에 연결할 수 없습니다"
     is OutOfMemoryError -> "메모리가 부족합니다"
+    is java.io.EOFException, is javax.net.ssl.SSLException -> "서버와 연결이 끊겼습니다"
     // jcifs 는 연결 실패를 자기 예외로 감싸서 던진다
     is jcifs.smb.SmbException -> generateSequence(e.cause) { it.cause }.take(8).firstOrNull { it is java.net.UnknownHostException || it is java.net.ConnectException || it is java.net.NoRouteToHostException || it is java.net.SocketTimeoutException }
         ?.let { "서버에 연결할 수 없습니다" } ?: e.message ?: "SMB 오류"
-    else -> e.message ?: e.javaClass.simpleName
+    else -> if (e.message?.startsWith("unexpected end of stream") == true) "서버와 연결이 끊겼습니다" else e.message ?: e.javaClass.simpleName
 }
 
 /** 오류를 로그에 남기고 화면에 보여줄 문구를 돌려준다 */
@@ -184,15 +191,34 @@ fun failed(what: String, e: Throwable, items: List<Item>, secrets: List<String> 
 }
 fun failed(what: String, e: Throwable, item: Item) = failed(what, e, listOf(item))
 
-fun arrange(list: List<Item>): List<Item> {
+/** authors 를 주면 작가순으로 늘어놓는다 */
+fun arrange(list: List<Item>, authors: Map<String, String>? = null): List<Item> {
     val by: Comparator<Item> = when (Prefs.sort) {
         "date" -> compareBy<Item> { it.time }.thenBy(Natural) { it.name }
         "size" -> compareBy<Item> { it.size }.thenBy(Natural) { it.name }
         else -> compareBy(Natural) { it.name }
     }
-    val c = if (Prefs.sortDesc) by.reversed() else by
+    val c = if (authors != null) Authors.order({ authors[it.uri] }, { it.name }, Prefs.sortDesc) else if (Prefs.sortDesc) by.reversed() else by
     return list.filter { Prefs.showHidden || !it.name.startsWith(".") }
         .sortedWith(if (Prefs.foldersFirst) compareByDescending<Item> { it.isDir }.then(c) else c)
+}
+
+/** 1 안 읽음, 2 읽는 중, 3 다 읽음. 두 쪽 보기에서는 마지막 두 쪽의 앞쪽이 저장된다. */
+fun readState(p: Progress?) = if (p == null) 1 else if (p.page >= p.pages - 1 || (p.pages > 3 && p.page == p.pages - 2)) 3 else 2
+
+/** 거르기. 폴더는 안에 해당하는 책이 있으면 남기고, 읽지 않은 책이 있는지는 열어 봐야 알므로 안 읽음에서는 늘 남긴다. */
+fun byState(list: List<Item>, f: Int, progress: Map<String, Progress>): List<Item> {
+    if (f == 0) return list
+    val hits = progress.values.filter { readState(it) == f }.map { it.item.uri }
+    return list.filter { i -> val p = progress[i.uri]; if (i.isDir && p == null) f == 1 || hits.any { Paths.isInside(it, i.uri) } else readState(p) == f }
+}
+
+/** 목록에 있는 책들의 읽은 위치. 이 기기에서 연 적이 없어도 다른 기기에서 읽었으면 보여준다. */
+fun progressFor(list: List<Item>): Map<String, Progress> {
+    val out = HashMap(Db.history(2000).associateBy { it.item.uri })
+    val r = Db.remote()
+    if (r.isNotEmpty()) for (i in list) if (i.uri !in out) r[com.gemi.viewer.data.Sync.key(i)]?.let { out[i.uri] = com.gemi.viewer.data.Progress(i, it.page, it.pages, it.opened) }
+    return out
 }
 
 fun size(b: Long) = when {

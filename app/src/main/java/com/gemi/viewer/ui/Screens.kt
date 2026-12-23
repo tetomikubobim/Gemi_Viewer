@@ -46,7 +46,6 @@ import com.gemi.viewer.data.Act
 import com.gemi.viewer.data.Authors
 import com.gemi.viewer.data.Touch
 import com.gemi.viewer.data.Db
-import com.gemi.viewer.data.Natural
 import com.gemi.viewer.data.Prefs
 import com.gemi.viewer.data.Redact
 import com.gemi.viewer.data.Report
@@ -182,7 +181,20 @@ private fun scan(root: String, found: (Int) -> Unit, stopped: () -> Boolean): Li
 
 private fun groups(): Map<String, List<Item>> {
     val o = Db.authorOverrides()
-    return Authors.group(Db.books().distinctBy { it.uri }, { it.name }, { Paths.parent(it.uri)?.let(Paths::name) }, { o[it.uri] })
+    // 제목순으로 두어 첫 권이 표지가 되게 한다
+    return Authors.group(Db.books().distinctBy { it.uri }.sortedWith(compareBy(com.gemi.viewer.data.Natural) { it.name }), { it.name }, { Paths.parent(it.uri)?.let(Paths::name) }, { o[it.uri] })
+}
+
+/** 파일마다 작가 한 명. 여럿이면 처음 적힌 이름을 쓴다. 작가 탭과 같은 결과가 나오도록 책장 전체를 함께 본다. */
+internal fun authorsOf(list: List<Item>): Map<String, String> {
+    val o = Db.authorOverrides(); val all = (list + Db.books()).distinctBy { it.uri }; val want = list.mapTo(HashSet()) { it.uri }
+    return Authors.names(all, { it.name }, { Paths.parent(it.uri)?.let(Paths::name) }, { o[it.uri] }).mapIndexedNotNull { i, n -> if (all[i].uri in want && n.isNotEmpty()) all[i].uri to n[0] else null }.toMap()
+}
+
+/** 작가 즐겨찾기 */
+@Composable
+private fun Star(name: String, on: Boolean, changed: (Set<String>) -> Unit) = IconButton({ Db.setFav(name, !on); changed(Db.favs()) }) {
+    Icon(if (on) Icons.Rounded.Star else Icons.Rounded.StarBorder, if (on) "즐겨찾기 해제" else "즐겨찾기", tint = if (on) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline)
 }
 
 @Composable
@@ -190,7 +202,8 @@ fun AuthorsScreen(app: AppState) {
     var data by remember { mutableStateOf<Map<String, List<Item>>?>(null) }
     var status by remember { mutableStateOf<String?>(null) }
     var query by remember { mutableStateOf("") }
-    var byCount by remember { mutableStateOf(false) }
+    var favs by remember { mutableStateOf(emptySet<String>()) }
+    val byCount = Prefs.authorSort == "count"
     val scope = rememberCoroutineScope()
     val stop = remember { java.util.concurrent.atomic.AtomicBoolean() }
     DisposableEffect(Unit) { onDispose { stop.set(true) } }
@@ -211,23 +224,26 @@ fun AuthorsScreen(app: AppState) {
         }
     }
     LaunchedEffect(app.revision) {
-        data = withContext(Dispatchers.IO) { groups() }
+        withContext(Dispatchers.IO) { groups() to Db.favs() }.let { (g, f) -> data = g; favs = f }
         // 앱을 켜고 처음 들어오면 새로 생기거나 사라진 책을 반영한다
         if (!app.scanned && Db.shelf().isNotEmpty()) { app.scanned = true; rescan() }
     }
     Page(app, "작가", actions = {
-        IconButton({ byCount = !byCount }) { Icon(if (byCount) Icons.Rounded.FormatListNumbered else Icons.Rounded.SortByAlpha, "정렬") }
         IconButton(::rescan, enabled = status == null) { Icon(Icons.Rounded.Refresh, "다시 찾기") }
     }) { m ->
         Column(m) {
             status?.let { LinearProgressIndicator(Modifier.fillMaxWidth().height(3.dp)); Text(it, Modifier.padding(20.dp, 6.dp), fontSize = 12.sp, maxLines = 1, color = MaterialTheme.colorScheme.onSurfaceVariant) }
             SearchField(query, "작가 검색", Modifier.fillMaxWidth().padding(16.dp, 4.dp)) { query = it }
-            val list = remember(data, query, byCount) {
-                data.orEmpty().entries.filter { it.key.contains(query.trim(), true) }.sortedWith(if (byCount) compareByDescending<Map.Entry<String, List<Item>>> { it.value.size }.thenBy(Natural) { it.key } else compareBy(Natural) { it.key })
+            val list = remember(data, query, byCount, Prefs.authorDesc, favs) { Authors.sort(data.orEmpty().entries.filter { it.key.contains(query.trim(), true) }, byCount, Prefs.authorDesc, favs) }
+            val state = rememberLazyListState()
+            Row(Modifier.fillMaxWidth().padding(20.dp, 0.dp, 8.dp, 0.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("${list.size}명", Modifier.weight(1f), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
+                // 개수순은 많은 쪽부터 보는 것이 자연스럽다
+                SortMenu(listOf("name" to "이름순", "count" to "작품 개수순"), Prefs.authorSort, Prefs.authorDesc, { k -> if (k != Prefs.authorSort) { Prefs.authorSort = k; Prefs.authorDesc = k == "count"; state.requestScrollToItem(0) } }) { Prefs.authorDesc = !Prefs.authorDesc; state.requestScrollToItem(0) }
             }
             if (data != null && list.isEmpty() && status == null) Empty(Icons.Rounded.PersonSearch, if (Db.shelf().isEmpty()) "먼저 책장에 폴더를 추가하세요" else "제목에서 작가를 찾지 못했습니다\n예: [작가] 제목.zip")
-            LazyColumn(contentPadding = PaddingValues(8.dp, 8.dp, 8.dp, 24.dp)) {
-                items(list, key = { it.key }) { (name, books) -> BookRow(books.first(), name, books.first().name, null, Modifier.clickable { app.go(Screen.Author(name)) }) { Pill("${books.size}권") } }
+            LazyColumn(state = state, contentPadding = PaddingValues(8.dp, 8.dp, 8.dp, 24.dp)) {
+                items(list, key = { it.key }) { (name, books) -> BookRow(books.first(), name, books.first().name, null, Modifier.clickable { app.go(Screen.Author(name)) }) { Pill("${books.size}권"); Star(name, Authors.key(name) in favs) { favs = it } } }
             }
         }
     }
@@ -237,17 +253,18 @@ fun AuthorsScreen(app: AppState) {
 fun AuthorScreen(app: AppState, name: String) {
     var list by remember { mutableStateOf<List<Item>>(emptyList()) }
     var progress by remember { mutableStateOf(emptyMap<String, com.gemi.viewer.data.Progress>()) }
+    var favs by remember { mutableStateOf(emptySet<String>()) }
     val picked = remember { mutableStateMapOf<String, Item>() }
     var dialog by remember { mutableStateOf<Dialog?>(null) }
-    LaunchedEffect(app.revision) { withContext(Dispatchers.IO) { list = groups().entries.firstOrNull { Authors.key(it.key) == Authors.key(name) }?.value.orEmpty(); progress = Db.history(2000).associateBy { it.item.uri } } }
+    LaunchedEffect(app.revision) { withContext(Dispatchers.IO) { list = groups().entries.firstOrNull { Authors.key(it.key) == Authors.key(name) }?.value.orEmpty(); progress = progressFor(list); favs = Db.favs() } }
     BackHandler(picked.isNotEmpty()) { picked.clear() }
-    val sorted = remember(list, Prefs.sort, Prefs.sortDesc) { arrange(list) }
+    val sorted = remember(list, Prefs.sort, Prefs.sortDesc, app.readFilter, progress) { byState(arrange(list), app.readFilter, progress) }
     Scaffold(topBar = {
         if (picked.isNotEmpty()) SelectionBar(app, picked, sorted, null) { dialog = it }
-        else TopAppBar({ Text(name, maxLines = 1, overflow = TextOverflow.Ellipsis) }, navigationIcon = { IconButton({ app.back() }) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "뒤로") } })
+        else TopAppBar(actions = { Star(name, Authors.key(name) in favs) { favs = it } }, title = { Text(name, maxLines = 1, overflow = TextOverflow.Ellipsis) }, navigationIcon = { IconButton({ app.back() }) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "뒤로") } })
     }) { p ->
         Column(Modifier.padding(p)) {
-            SortBar(Prefs.shelfView, sorted.size) { Prefs.shelfView = it }
+            SortBar(Prefs.shelfView, sorted.size, filter = app) { Prefs.shelfView = it }
             ItemGrid(sorted, Prefs.shelfView, Prefs.woodShelf && Prefs.shelfView > 0, rememberLazyGridState(), picked.keys, progress,
                 { if (picked.isEmpty()) app.read(it) else if (picked.remove(it.uri) == null) picked[it.uri] = it }, { picked[it.uri] = it })
         }
@@ -281,7 +298,7 @@ fun NetworkScreen(app: AppState) {
     edit?.let { ServerDialog(it, { edit = null }) { app.listings.evictAll(); list = Db.servers(); edit = null } }
     remove?.let { s ->
         AlertDialog({ remove = null }, title = { Text("${s.name} 연결을 지울까요?") }, text = { Text("서버의 파일은 그대로 있고, 이 앱의 연결 정보와 읽던 위치만 지워집니다.") },
-            confirmButton = { TextButton({ Db.deleteServer(s); Vfs.forget(s); app.listings.evictAll(); list = Db.servers(); remove = null }) { Text("지우기") } }, dismissButton = { TextButton({ remove = null }) { Text("취소") } })
+            confirmButton = { TextButton({ Db.deleteServer(s); if (Paths.isInside(Prefs.syncFolder, s.uri)) Prefs.syncFolder = ""; Vfs.forget(s); app.listings.evictAll(); list = Db.servers(); remove = null }) { Text("지우기") } }, dismissButton = { TextButton({ remove = null }) { Text("취소") } })
     }
 }
 
@@ -346,7 +363,7 @@ fun HistoryScreen(app: AppState) {
         if (list.isEmpty()) Box(m) { Empty(Icons.Rounded.History, "아직 읽은 책이 없습니다") }
         LazyColumn(m, contentPadding = PaddingValues(8.dp, 0.dp, 8.dp, 24.dp)) {
             items(list, key = { it.item.uri }) { p ->
-                BookRow(p.item, p.item.name, "${p.page + 1}/${p.pages}  ·  ${time(p.opened)}", p, Modifier.clickable { app.read(p.item) }) { IconButton({ Db.forgetProgress(p.item.uri); list = Db.history() }) { Icon(Icons.Rounded.Close, "지우기", Modifier.size(18.dp), MaterialTheme.colorScheme.onSurfaceVariant) } }
+                BookRow(p.item, p.item.name, "${p.page + 1}/${p.pages}  ·  ${time(p.opened)}", p, Modifier.clickable { app.read(p.item) }) { IconButton({ Db.forgetProgress(p.item); list = Db.history() }) { Icon(Icons.Rounded.Close, "지우기", Modifier.size(18.dp), MaterialTheme.colorScheme.onSurfaceVariant) } }
             }
         }
     }
@@ -382,15 +399,20 @@ fun TextScreen(app: AppState, item: Item, start: Int?) {
     var error by remember { mutableStateOf<String?>(null) }
     var bars by remember { mutableStateOf(false) }
     val list = rememberLazyListState()
+    var now by remember { mutableStateOf<(() -> Int)?>(null) }
+    // 스크롤이 멈추기 전에 나가도 보던 자리를 남긴다
+    DisposableEffect(item.uri) { onDispose { val f = now; val n = lines?.size; if (f != null && n != null) runCatching { Db.saveProgress(item, f(), n) } } }
     LaunchedEffect(item.uri) {
         try {
             val (l, at) = withContext(Dispatchers.IO) {
-                if (item.size > 40L shl 20) throw StorageException("40MB보다 큰 텍스트는 열 수 없습니다")
-                decode(Vfs.of(item.uri).open(item.uri).use { it.readBytes() }).lines() to (start ?: if (Prefs.alwaysFirst) 0 else Db.progress(item.uri)?.page ?: 0)
+                if (item.ext != "epub" && item.size > 40L shl 20) throw StorageException("40MB보다 큰 텍스트는 열 수 없습니다")
+                (if (item.ext == "epub") com.gemi.viewer.book.Epub.lines(item) ?: throw StorageException("글자를 찾지 못했습니다") else decode(Vfs.of(item.uri).open(item.uri).use { it.readBytes() }).lines()) to (start ?: if (Prefs.alwaysFirst) 0 else Db.progressOf(item)?.page ?: 0)
             }
             lines = l
             list.scrollToItem(at.coerceIn(l.indices))
-            snapshotFlow { list.firstVisibleItemIndex }.collectLatest { delay(300); withContext(Dispatchers.IO) { Db.saveProgress(item, it, l.size) } }
+            // 끝까지 내리면 다 읽은 것으로 남긴다
+            now = { if (list.canScrollForward) list.firstVisibleItemIndex else l.lastIndex }
+            snapshotFlow { now!!() }.collectLatest { delay(300); withContext(Dispatchers.IO) { Db.saveProgress(item, it, l.size) } }
         } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { error = failed("텍스트 열기", e, item) }
     }
     ViewerWindow()
@@ -477,11 +499,18 @@ fun ViewerOptions(controls: () -> Unit) = Box(Modifier.verticalScroll(rememberSc
 @Composable
 private fun ViewerOptionsPlain(controls: () -> Unit) = Column(Modifier.padding(horizontal = 4.dp)) {
     FilledTonalButton(controls, Modifier.fillMaxWidth().padding(vertical = 4.dp)) { Icon(Icons.Rounded.TouchApp, null, Modifier.size(20.dp)); Text("터치 · 키 설정", Modifier.padding(start = 8.dp)) }
+    Switch("책마다 보기 방식 기억", Prefs.perBook, "켜면 책을 보면서 바꾼 보기 방식, 읽기 방향, 양면, 맞춤, 여백, 회전이 그 책에만 적용됩니다") { Prefs.perBook = it }
+    if (Prefs.perBook && Prefs.look?.values?.isNotEmpty() == true) TextButton({ Prefs.resetLook() }) { Text("이 책의 보기 방식을 기본값으로") }
     Choice("보기 방식", Prefs.mode, listOf("page" to "페이지", "webtoon" to "웹툰(세로 스크롤)")) { Prefs.mode = it }
     Choice("읽기 방향", if (Prefs.rtl) "r" else "l", listOf("l" to "왼쪽 → 오른쪽", "r" to "오른쪽 → 왼쪽")) { Prefs.rtl = it == "r" }
     Choice("양면 보기", Prefs.spread, listOf("off" to "끄기", "auto" to "가로일 때", "on" to "항상")) { Prefs.spread = it }
+    if (Prefs.look != null) {
+        Choice("이미지 회전", "${Prefs.turn}", listOf("0" to "없음", "1" to "90°", "2" to "180°", "3" to "270°")) { Prefs.turn = it.toInt() }
+        Switch("이미지 좌우 반전", Prefs.flip) { Prefs.flip = it }
+    }
     Choice("맞춤", Prefs.fit, listOf("screen" to "화면", "width" to "너비")) { Prefs.fit = it }
     Choice("색상 필터", Prefs.filter, listOf("none" to "없음", "gray" to "흑백", "invert" to "반전", "sepia" to "세피아")) { Prefs.filter = it }
+    Choice("선명하게", "${Prefs.sharp}", listOf("0" to "끄기", "1" to "약하게", "2" to "보통", "3" to "강하게")) { Prefs.sharp = it.toInt() }
     Choice("배경", Prefs.background, listOf("black" to "검정", "gray" to "회색", "white" to "흰색")) { Prefs.background = it }
     Choice("화면 방향", Prefs.orientation, listOf("auto" to "자동", "portrait" to "세로", "landscape" to "가로")) { Prefs.orientation = it }
     Switch("여백 자동 잘라내기", Prefs.crop) { Prefs.crop = it }
@@ -494,6 +523,7 @@ private fun ViewerOptionsPlain(controls: () -> Unit) = Column(Modifier.padding(h
     Switch("시계와 배터리 표시", Prefs.showClock) { Prefs.showClock = it }
     Switch("끝나면 다음 책 열기", Prefs.autoNext) { Prefs.autoNext = it }
     Switch("항상 첫 쪽부터 보기", Prefs.alwaysFirst) { Prefs.alwaysFirst = it }
+    Switch("이전 책은 마지막 쪽부터 열기", Prefs.prevAtEnd, "끄면 읽던 쪽이나 첫 쪽부터 엽니다") { Prefs.prevAtEnd = it }
     Number("블루라이트 줄이기(%)", Prefs.blueLight, 0..100, 10) { Prefs.blueLight = it }
     Number("이미지 밝기 보정", Prefs.light, -50..50, 5) { Prefs.light = it }
     Number("이미지 대비 보정", Prefs.contrast, -50..50, 5) { Prefs.contrast = it }
@@ -531,6 +561,7 @@ fun SettingsScreen(app: AppState) = Page(app, "설정") { m ->
             Number("새 책 표시 기간(일)", Prefs.newDays, 0..90) { Prefs.newDays = it }
         }
         Group("뷰어", 16.dp) { ViewerOptionsPlain { app.go(Screen.Controls) } }
+        Group("폰 · 태블릿 동기화", 16.dp) { SyncSettings(app) }
         Group("업데이트", 16.dp) { UpdateSettings(app) }
         Group("보안 · 백업", 16.dp) {
             Switch("앱 잠금", Prefs.appLock, "열 때 지문이나 기기 비밀번호를 묻습니다") { on ->

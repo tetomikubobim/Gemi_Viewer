@@ -68,12 +68,12 @@ fun Browser(app: AppState, uri: String?, shelf: Boolean) {
     LaunchedEffect(uri, app.revision, reload) {
         loading = true; error = null
         try {
-            val (list, p) = withContext(Dispatchers.IO) {
-                val h = Db.history(2000)
-                (if (uri != null) Vfs.of(uri).list(uri) else Db.shelf().map { Item(it, Vfs.display(it).substringAfterLast('/'), true) }) to h
+            val (list, p, h) = withContext(Dispatchers.IO) {
+                val l = if (uri != null) Vfs.of(uri).list(uri) else Db.shelf().map { Item(it, Vfs.display(it).substringAfterLast('/'), true) }
+                Triple(l, progressFor(l), Db.history(12))
             }
             all = list; app.listings.put(cacheKey, list)
-            progress = p.associateBy { it.item.uri }; recent = p.take(12)
+            progress = p; recent = h
             val now = list.mapTo(HashSet()) { it.uri }
             picked.keys.toList().forEach { if (it !in now) picked.remove(it) }
             if (!shelf && uri != null) Prefs.lastFolder = uri
@@ -81,15 +81,31 @@ fun Browser(app: AppState, uri: String?, shelf: Boolean) {
         loading = false; pulled = false
     }
 
+    // 다른 기기의 위치를 받으면 목록은 그대로 두고 읽은 표시만 새로 한다
+    LaunchedEffect(com.gemi.viewer.data.Sync.revision) {
+        val l = all
+        if (com.gemi.viewer.data.Sync.revision > 0 && l != null) withContext(Dispatchers.IO) { progressFor(l) to Db.history(12) }.let { (p, h) -> progress = p; recent = h }
+    }
+
     val view = if (shelf) Prefs.shelfView else Prefs.filesView
     fun setView(v: Int) { if (shelf) Prefs.shelfView = v else Prefs.filesView = v }
-    val items = remember(all, query, Prefs.sort, Prefs.sortDesc, Prefs.showHidden, Prefs.foldersFirst, view) {
-        val l = arrange(all.orEmpty())
+    val byAuthor = shelf && Prefs.shelfByAuthor
+    val filter = if (shelf) app.readFilter else 0
+    val items = remember(all, query, Prefs.sort, Prefs.sortDesc, Prefs.showHidden, Prefs.foldersFirst, view, byAuthor, app.authors, filter, if (filter > 0) progress else null) {
+        val l = byState(arrange(all.orEmpty(), if (byAuthor) app.authors else null), filter, progress)
             .filter { !shelf || it.isDir || it.kind.readable }
             .filter { view != -1 || it.isDir || Kind.mayAnimate(it.name) }
         query?.takeIf { it.isNotBlank() }?.let { q -> l.filter { it.name.contains(q.trim(), true) } } ?: l
     }
     val grid = rememberLazyGridState()
+    val order = Triple(Prefs.sort, Prefs.sortDesc, byAuthor)
+    var shown by remember { mutableStateOf(order) }
+    LaunchedEffect(all, order, app.revision) {
+        val l = all
+        if (byAuthor && l != null) { val a = withContext(Dispatchers.IO) { authorsOf(l) }; app.authors = app.authors - l.mapTo(HashSet()) { it.uri } + a }
+        // 순서를 바꾸면 맨 위부터 보여준다
+        if (shown != order) { shown = order; grid.requestScrollToItem(0) }
+    }
 
     fun open(i: Item) {
         if (picked.isNotEmpty()) { if (picked.remove(i.uri) == null) picked[i.uri] = i; return }
@@ -122,6 +138,7 @@ fun Browser(app: AppState, uri: String?, shelf: Boolean) {
                                 entry("새 폴더", Icons.Rounded.CreateNewFolder) { dialog = Dialog.NewFolder(uri) }
                                 entry("이 폴더를 이미지 책으로 열기", Icons.AutoMirrored.Rounded.MenuBook) { app.read(Item(uri, Paths.name(uri), true)) }
                                 if (!shelf) entry("책장에 추가", Icons.Rounded.LibraryAdd) { Db.addShelf(uri); app.toast("책장에 추가했습니다") }
+                                if (!shelf && Paths.isNetwork(uri) && (uri.startsWith("dav:") || uri.count { it == '/' } > 2)) entry("읽던 위치 동기화 폴더로 쓰기", Icons.Rounded.Sync) { app.syncWith(uri) }
                                 if (shelf) entry("탐색기에서 열기", Icons.Rounded.Folder) { app.go(Screen.Files(uri)) }
                             }
                             if (!shelf) volumes(ctx).filter { it != uri && !Paths.isNetwork(uri!!) }.forEach { v -> entry(if (v == INTERNAL) "내장 저장소" else "SD 카드 (${Paths.name(v)})", Icons.Rounded.SdCard) { app.reset(Screen.Files(v)) } }
@@ -136,14 +153,14 @@ fun Browser(app: AppState, uri: String?, shelf: Boolean) {
     ) { pad ->
         Column(Modifier.padding(pad).fillMaxSize()) {
             if (uri != null) Crumbs(uri, shelf) { u -> app.replace(if (shelf) Screen.Shelf(u) else Screen.Files(u!!)) }
-            SortBar(view, items.size, ::setView)
+            SortBar(view, items.size, shelf, if (shelf) app else null, ::setView)
             PullToRefreshBox(loading && pulled, { pulled = true; reload++ }, Modifier.fillMaxSize()) {
                 when {
                     uri != null && !Paths.isNetwork(uri) && !storageAllowed(ctx) -> Empty(Icons.Rounded.Lock, "파일 접근 권한이 필요합니다", "권한 허용하기") { app.askPermission() }
                     error != null -> Empty(Icons.Rounded.CloudOff, error!!, "다시 시도") { reload++ }
                     all == null -> Box(Modifier.fillMaxSize(), Alignment.Center) { CircularProgressIndicator() }
-                    items.isEmpty() && uri == null && query == null -> Empty(Icons.Rounded.LibraryBooks, "책장이 비어 있습니다\n탐색기에서 폴더를 열고 ⋮ 메뉴의 '책장에 추가'를 누르세요", "탐색기 열기") { app.reset(Screen.Files(INTERNAL)) }
-                    items.isEmpty() -> Empty(Icons.Rounded.FolderOpen, if (query != null) "검색 결과가 없습니다" else "비어 있습니다")
+                    items.isEmpty() && uri == null && query == null && filter == 0 -> Empty(Icons.Rounded.LibraryBooks, "책장이 비어 있습니다\n탐색기에서 폴더를 열고 ⋮ 메뉴의 '책장에 추가'를 누르세요", "탐색기 열기") { app.reset(Screen.Files(INTERNAL)) }
+                    items.isEmpty() -> Empty(Icons.Rounded.FolderOpen, if (query != null) "검색 결과가 없습니다" else if (filter > 0) "'${FILTERS[filter]}' 책이 없습니다" else "비어 있습니다")
                     else -> ItemGrid(items, view, shelf && Prefs.woodShelf && view > 0, grid, picked.keys, progress, ::open,
                         { i -> if (uri != null) picked[i.uri] = i else dialog = Dialog.ShelfFolders },
                         if (uri == null && query == null && recent.isNotEmpty()) ({ Recent(recent) { app.read(it) } }) else null)
@@ -184,25 +201,35 @@ private fun Crumbs(uri: String, shelf: Boolean, go: (String?) -> Unit) {
     }
 }
 
+val FILTERS = listOf("전체", "안 읽음", "읽는 중", "다 읽음")
+
 @Composable
-fun SortBar(view: Int, count: Int, setView: (Int) -> Unit) = Row(Modifier.fillMaxWidth().padding(16.dp, 4.dp, 8.dp, 4.dp), verticalAlignment = Alignment.CenterVertically) {
-    var sorting by remember { mutableStateOf(false) }
+fun SortMenu(names: List<Pair<String, String>>, now: String, desc: Boolean, pick: (String) -> Unit, flip: () -> Unit) = Box {
+    var open by remember { mutableStateOf(false) }
+    TextButton({ open = true }, contentPadding = PaddingValues(12.dp, 0.dp)) {
+        Text((names.firstOrNull { it.first == now } ?: names[0]).second, fontSize = 13.sp)
+        Icon(if (desc) Icons.Rounded.ArrowDownward else Icons.Rounded.ArrowUpward, if (desc) "내림차순" else "오름차순", Modifier.padding(start = 4.dp).size(15.dp))
+    }
+    DropdownMenu(open, { open = false }) {
+        names.forEach { (k, t) -> DropdownMenuItem({ Text(t) }, { pick(k); open = false }, trailingIcon = { if (k == now) Icon(Icons.Rounded.Check, null) }) }
+        HorizontalDivider()
+        DropdownMenuItem({ Text(if (desc) "오름차순으로" else "내림차순으로") }, { flip(); open = false }, leadingIcon = { Icon(Icons.Rounded.SwapVert, null) })
+    }
+}
+
+@Composable
+fun SortBar(view: Int, count: Int, author: Boolean = false, filter: AppState? = null, setView: (Int) -> Unit) = Row(Modifier.fillMaxWidth().padding(16.dp, 4.dp, 8.dp, 4.dp), verticalAlignment = Alignment.CenterVertically) {
     var viewing by remember { mutableStateOf(false) }
-    val names = listOf("name" to "이름순", "date" to "날짜순", "size" to "크기순")
+    val names = listOfNotNull("name" to "이름순", ("author" to "작가순").takeIf { author }, "date" to "날짜순", "size" to "크기순")
     val views = listOf(Triple(0, "목록", Icons.AutoMirrored.Rounded.ViewList), Triple(2, "큰 표지", Icons.Rounded.GridView), Triple(3, "보통 표지", Icons.Rounded.Apps), Triple(4, "작은 표지", Icons.Rounded.ViewComfy), Triple(-1, "움짤만 재생", Icons.Rounded.Gif))
     Text("${count}개", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
-    Spacer(Modifier.weight(1f))
-    Box {
-        TextButton({ sorting = true }, contentPadding = PaddingValues(12.dp, 0.dp)) {
-            Text(names.firstOrNull { it.first == Prefs.sort }?.second ?: "이름순", fontSize = 13.sp)
-            Icon(if (Prefs.sortDesc) Icons.Rounded.ArrowDownward else Icons.Rounded.ArrowUpward, if (Prefs.sortDesc) "내림차순" else "오름차순", Modifier.padding(start = 4.dp).size(15.dp))
-        }
-        DropdownMenu(sorting, { sorting = false }) {
-            names.forEach { (k, t) -> DropdownMenuItem({ Text(t) }, { Prefs.sort = k; sorting = false }, trailingIcon = { if (k == Prefs.sort) Icon(Icons.Rounded.Check, null) }) }
-            HorizontalDivider()
-            DropdownMenuItem({ Text(if (Prefs.sortDesc) "오름차순으로" else "내림차순으로") }, { Prefs.sortDesc = !Prefs.sortDesc; sorting = false }, leadingIcon = { Icon(Icons.Rounded.SwapVert, null) })
-        }
+    if (filter != null) Box(Modifier.padding(start = 4.dp)) {
+        var open by remember { mutableStateOf(false) }
+        TextButton({ open = true }, contentPadding = PaddingValues(12.dp, 0.dp)) { Text(FILTERS[filter.readFilter], fontSize = 13.sp); Icon(Icons.Rounded.FilterList, "거르기", Modifier.padding(start = 4.dp).size(15.dp)) }
+        DropdownMenu(open, { open = false }) { FILTERS.forEachIndexed { i, t -> DropdownMenuItem({ Text(t) }, { filter.readFilter = i; open = false }, trailingIcon = { if (i == filter.readFilter) Icon(Icons.Rounded.Check, null) }) } }
     }
+    Spacer(Modifier.weight(1f))
+    SortMenu(names, if (author && Prefs.shelfByAuthor) "author" else Prefs.sort, Prefs.sortDesc, { k -> if (author) Prefs.shelfByAuthor = k == "author"; if (k != "author") Prefs.sort = k }) { Prefs.sortDesc = !Prefs.sortDesc }
     Box {
         IconButton({ viewing = true }) { Icon((views.firstOrNull { it.first == view } ?: views[2]).third, "보기 방식", tint = MaterialTheme.colorScheme.primary) }
         DropdownMenu(viewing, { viewing = false }) {

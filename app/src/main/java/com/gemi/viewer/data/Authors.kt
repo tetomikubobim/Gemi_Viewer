@@ -55,21 +55,40 @@ object Authors {
      * 이름에 작가가 없으면 상위 폴더의 확실한 표기를 물려받는다.
      */
     fun <T> group(items: List<T>, name: (T) -> String, parent: (T) -> String?, override: (T) -> String? = { null }): Map<String, List<T>> {
+        val out = LinkedHashMap<String, MutableList<T>>()
+        names(items, name, parent, override).forEachIndexed { i, l -> l.forEach { out.getOrPut(it) { ArrayList() } += items[i] } }
+        return out
+    }
+
+    /** 항목마다 찾은 작가들. 표기가 조금 달라도 같은 작가면 같은 이름으로 나온다. */
+    fun <T> names(items: List<T>, name: (T) -> String, parent: (T) -> String?, override: (T) -> String? = { null }): List<List<String>> {
         val found = items.map { parse(name(it)) }
         val count = HashMap<String, Int>()
         val certain = HashSet<String>()
         found.forEach { f -> f?.names?.forEach { n -> count.merge(key(n), 1, Int::plus); if (f.sure) certain += key(n) } }
         val label = LinkedHashMap<String, String>()
-        val out = LinkedHashMap<String, MutableList<T>>()
-        items.forEachIndexed { i, item ->
+        return items.mapIndexed { i, item ->
             val f = found[i]
             val names = override(item)?.let { listOf(it) }
                 ?: f?.takeIf { it.sure }?.names
                 ?: parent(item)?.let(::parse)?.takeIf { it.sure }?.names
                 ?: f?.names?.filter { key(it) in certain || count.getValue(key(it)) >= 2 }
                 ?: emptyList()
-            names.forEach { n -> out.getOrPut(label.getOrPut(key(n)) { n }) { ArrayList() } += item }
+            names.map { n -> label.getOrPut(key(n)) { n } }.distinct()
         }
-        return out
+    }
+
+    /** 작가 이름순. 같은 작가끼리는 언제나 제목순이고, 작가를 모르는 것은 맨 뒤에 둔다. */
+    fun <T> order(author: (T) -> String?, name: (T) -> String, desc: Boolean): Comparator<T> {
+        val by = compareBy<T, String>(Natural) { author(it).orEmpty() }
+        return compareBy<T> { author(it) == null }.then(if (desc) by.reversed() else by).thenBy(Natural, name)
+    }
+
+    /** 작가 목록의 순서. 즐겨찾는 작가(key)가 먼저고, 작품 수가 같으면 이름순이다. */
+    fun <T> sort(groups: Collection<Map.Entry<String, List<T>>>, byCount: Boolean, desc: Boolean, favs: Set<String> = emptySet()): List<Map.Entry<String, List<T>>> {
+        val name = compareBy<Map.Entry<String, List<T>>, String>(Natural) { it.key }
+        val count = compareBy<Map.Entry<String, List<T>>> { it.value.size }
+        val by = if (byCount) (if (desc) count.reversed() else count).then(name) else if (desc) name.reversed() else name
+        return groups.sortedWith(compareBy<Map.Entry<String, List<T>>> { key(it.key) !in favs }.then(by))
     }
 }

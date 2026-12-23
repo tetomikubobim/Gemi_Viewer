@@ -63,6 +63,32 @@ fun UpdateDialog(app: AppState) {
 /** 릴리스 설명의 마크다운 기호를 걷어낸다 */
 fun plain(md: String) = md.lines().filter { !it.startsWith("SHA-256") }.joinToString("\n") { it.trimStart('#', ' ').replace("**", "").replace("`", "").replace(Regex("^- "), "· ") }.replace(Regex("\n{3,}"), "\n\n").trim()
 
+// ---------- 동기화 ----------
+
+fun AppState.syncNow() = work {
+    toast("동기화하는 중…")
+    try { com.gemi.viewer.data.Sync.now(); toast("동기화했습니다") }
+    catch (e: Exception) { toast("동기화하지 못했습니다: " + failed("동기화", e, listOf(com.gemi.viewer.storage.Item(Prefs.syncFolder, "", true)))) }
+}
+fun AppState.syncWith(uri: String) { Prefs.syncFolder = uri; syncNow() }
+
+@Composable
+fun SyncSettings(app: AppState) = Column {
+    val sync = com.gemi.viewer.data.Sync
+    if (!sync.on) {
+        Text("폰과 태블릿에서 같은 네트워크 폴더를 고르면 읽던 위치가 자동으로 맞춰집니다.\n네트워크 탭에서 폴더를 열고 ⋮ → '읽던 위치 동기화 폴더로 쓰기'를 누르세요.", fontSize = 13.sp, lineHeight = 20.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        FilledTonalButton({ app.reset(Screen.Network) }, Modifier.padding(top = 8.dp)) { Text("네트워크 열기") }
+    } else {
+        Text(com.gemi.viewer.storage.Vfs.display(Prefs.syncFolder))
+        val at = Prefs.syncAt.toLongOrNull()?.let { java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT, java.text.DateFormat.SHORT).format(java.util.Date(it)) }
+        Text(if (sync.running) "동기화하는 중…" else sync.error?.let { "마지막 시도 실패: $it" } ?: at?.let { "마지막 동기화 $it" } ?: "아직 동기화하지 않았습니다", Modifier.padding(top = 2.dp), fontSize = 12.sp, color = if (sync.error != null && !sync.running) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
+        Row(Modifier.padding(top = 4.dp), Arrangement.spacedBy(8.dp)) {
+            FilledTonalButton({ app.syncNow() }, enabled = !sync.running) { Text("지금 동기화") }
+            TextButton({ Prefs.syncFolder = ""; Prefs.syncAt = "" }) { Text("끄기") }
+        }
+    }
+}
+
 @Composable
 fun UpdateSettings(app: AppState) {
     val c = LocalContext.current

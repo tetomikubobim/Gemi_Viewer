@@ -100,14 +100,21 @@ fun ViewerScreen(app: AppState, s: Screen.Viewer) {
     var open by remember(s.item.uri) { mutableStateOf<OpenBook?>(null) }
     var error by remember(s.item.uri) { mutableStateOf<String?>(null) }
     var start by remember(s.item.uri) { mutableIntStateOf(0) }
+    var since by remember(s.item.uri) { mutableLongStateOf(Long.MAX_VALUE) }
+    val lookUri = if (s.item.kind == Kind.IMAGE) Paths.parent(s.item.uri)!! else s.item.uri
 
     LaunchedEffect(s.item.uri) {
         var opened: OpenBook? = null
         try {
+            // 글자로 된 책은 텍스트 화면에서 본다
+            if (s.item.ext == "epub" && withContext(Dispatchers.IO) { com.gemi.viewer.book.Epub.lines(s.item) } != null) { if (app.screen == s) app.replace(Screen.Text(s.item, s.page)); return@LaunchedEffect }
             val b = withContext(Dispatchers.IO) { OpenBook(ctx.applicationContext, s.item, Books.open(ctx, s.item)).also { opened = it } }
             if (b.book.pages.isEmpty()) { b.close(); error = "볼 수 있는 이미지가 없습니다" }
             else {
-                val saved = withContext(Dispatchers.IO) { Db.progress(s.item.uri)?.page }
+                val (p, look) = withContext(Dispatchers.IO) { Db.progressOf(s.item) to Db.look(lookUri) }
+                val saved = p?.page
+                if (s.page == null && !Prefs.alwaysFirst && s.item.kind != Kind.IMAGE) since = p?.opened ?: 0
+                Prefs.look = Prefs.Look(lookUri, com.gemi.viewer.data.Saved.parse(look))
                 start = (s.page ?: if (s.item.kind == Kind.IMAGE) b.book.pages.indexOf(s.item.name) else if (Prefs.alwaysFirst) 0 else saved ?: 0).coerceIn(b.book.pages.indices)
                 open = b
             }
@@ -115,6 +122,7 @@ fun ViewerScreen(app: AppState, s: Screen.Viewer) {
         } catch (e: CancellationException) { throw e } catch (e: Throwable) { error = failed("책 열기", e, s.item) }
         finally { opened?.close() }
     }
+    DisposableEffect(lookUri) { onDispose { if (Prefs.look?.uri == lookUri) Prefs.look = null } }
     DisposableEffect(open) { val b = open; onDispose { b?.let { Thread { it.close() }.start() } } }
     ViewerWindow()
 
@@ -125,7 +133,7 @@ fun ViewerScreen(app: AppState, s: Screen.Viewer) {
                 Text(error!!, color = Color.White); TextButton({ app.back() }) { Text("돌아가기") }
             }
             b == null -> CircularProgressIndicator(Modifier.align(Alignment.Center))
-            else -> key(b) { Reader(app, b, start) }
+            else -> key(b) { Reader(app, b, start, since) }
         }
     }
 }
@@ -154,7 +162,7 @@ fun ViewerWindow() {
 }
 
 @Composable
-private fun Reader(app: AppState, b: OpenBook, start: Int) {
+private fun Reader(app: AppState, b: OpenBook, start: Int, since: Long) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val count = b.book.pages.size
@@ -179,12 +187,14 @@ private fun Reader(app: AppState, b: OpenBook, start: Int) {
             val next = runCatching {
                 withContext(Dispatchers.IO) {
                     val dir = Paths.parent(b.item.uri) ?: return@withContext null
-                    val list = arrange(Vfs.of(dir).list(dir)).filter { if (b.item.isDir) it.isDir else it.kind == Kind.ARCHIVE || it.kind == Kind.PDF }
+                    val all = Vfs.of(dir).list(dir)
+                    // 책장에서 열었으면 책장에 보이던 순서를 따른다
+                    val list = arrange(all, if (Prefs.shelfByAuthor && app.stack.getOrNull(app.stack.lastIndex - 1) is Screen.Shelf) authorsOf(all) else null).filter { if (b.item.isDir) it.isDir else it.kind == Kind.ARCHIVE || it.kind == Kind.PDF }
                     val at = list.indexOfFirst { it.uri == b.item.uri }
                     if (at < 0) null else list.getOrNull(at + step)
                 }
             }.getOrNull()
-            if (next != null) { app.toast(next.name); app.replace(Screen.Viewer(next, if (step < 0) Int.MAX_VALUE else null)) }
+            if (next != null) { app.toast(next.name); app.replace(Screen.Viewer(next, if (step < 0 && Prefs.prevAtEnd) Int.MAX_VALUE else null)) }
             else { app.toast(if (step > 0) "마지막입니다" else "처음입니다"); slideshow = false }
             changing = false
         }
@@ -215,6 +225,8 @@ private fun Reader(app: AppState, b: OpenBook, start: Int) {
             Act.SPREAD -> { Prefs.spread = if (Prefs.spread == "on") "off" else "on"; app.toast(if (Prefs.spread == "on") "두 쪽 보기" else "한 쪽 보기") }
             Act.FIT -> { Prefs.fit = if (Prefs.fit == "screen") "width" else "screen"; app.toast(if (Prefs.fit == "screen") "화면에 맞춤" else "너비에 맞춤") }
             Act.ROTATE -> Prefs.orientation = if (Prefs.orientation == "landscape") "portrait" else "landscape"
+            Act.TURN -> Prefs.turn = (Prefs.turn + 1) % 4
+            Act.FLIP -> { Prefs.flip = !Prefs.flip; app.toast(if (Prefs.flip) "좌우 반전" else "좌우 반전 끔") }
             Act.CROP -> { Prefs.crop = !Prefs.crop; app.toast("여백 자르기 " + if (Prefs.crop) "켬" else "끔") }
             Act.GRAY -> Prefs.filter = if (Prefs.filter == "gray") "none" else "gray"
             Act.BRIGHTER -> { dim(5); app.toast("밝기 ${Prefs.brightness}%") }; Act.DARKER -> { dim(-5); app.toast("밝기 ${Prefs.brightness}%") }
@@ -238,6 +250,16 @@ private fun Reader(app: AppState, b: OpenBook, start: Int) {
             if (!animated && Prefs.mode == "page") Images.loader.enqueue(request(ctx, b, i))
         }
     }
+    // 책을 펼친 뒤에 다른 기기의 위치가 도착하면 옮길지 묻는다
+    var other by remember { mutableStateOf<com.gemi.viewer.data.Mark?>(null) }
+    var known by remember { mutableLongStateOf(since) }
+    LaunchedEffect(com.gemi.viewer.data.Sync.revision) {
+        if (com.gemi.viewer.data.Sync.revision == 0 || known == Long.MAX_VALUE) return@LaunchedEffect
+        val m = withContext(Dispatchers.IO) { Db.mark(b.item) } ?: return@LaunchedEffect
+        if (m.opened > known) { known = m.opened; if (m.page != page) other = m }
+    }
+    other?.let { m -> AlertDialog({ other = null }, title = { Text("다른 기기에서 이어 읽기") }, text = { Text("다른 기기에서 ${m.page + 1}쪽까지 봤습니다. 그 쪽으로 이동할까요?") },
+        confirmButton = { TextButton({ jumpTo(m.page); other = null }) { Text("이동") } }, dismissButton = { TextButton({ other = null }) { Text("그대로") } }) }
     LaunchedEffect(slideshow) { while (slideshow) { delay(Prefs.slideSeconds * 1000L); step(1) } }
     DisposableEffect(Unit) {
         var last = 0L
@@ -404,9 +426,10 @@ private fun GoTo(page: Int, count: Int, close: () -> Unit, go: (Int) -> Unit) {
 private fun request(c: android.content.Context, b: OpenBook, i: Int) = ImageRequest.Builder(c).data(Page(b, i))
     .size(2160, 4096).scale(Scale.FIT).precision(Precision.INEXACT)
     .apply {
-        val crop = Prefs.crop && b.cached(i)?.animated == false
-        memoryCacheKey("${b.session}#$i${if (crop) "c" else ""}")
-        if (crop) transformations(CropBorders)
+        val still = b.cached(i)?.animated == false
+        val crop = Prefs.crop && still; val sharp = if (still) Prefs.sharp else 0
+        memoryCacheKey("${b.session}#$i${if (crop) "c" else ""}${if (sharp > 0) "s$sharp" else ""}")
+        if (crop || sharp > 0) transformations(listOfNotNull(CropBorders.takeIf { crop }, com.gemi.viewer.book.Sharpen(sharp).takeIf { sharp > 0 }))
     }.build()
 
 @Composable
@@ -533,14 +556,19 @@ private fun PageImage(b: OpenBook, i: Int, maxW: Int, maxH: Int, playing: Boolea
         }
         else -> {
             val p = r.getOrThrow()
-            val s = minOf(maxW / p.w.toFloat(), if (maxH == Int.MAX_VALUE) Float.MAX_VALUE else maxH / p.h.toFloat())
-            val mod = with(den) { Modifier.size((p.w * s).toDp(), (p.h * s).toDp()) }
+            val turn = Prefs.turn; val side = turn % 2 == 1
+            val s = minOf(maxW / (if (side) p.h else p.w).toFloat(), if (maxH == Int.MAX_VALUE) Float.MAX_VALUE else maxH / (if (side) p.w else p.h).toFloat())
+            // 돌린 이미지는 바깥 상자가 돌린 뒤의 자리를 차지하고, 안쪽은 원래 모양 그대로 그린 다음 돌린다
+            val flip = Prefs.flip
+            Box(with(den) { Modifier.size(((if (side) p.h else p.w) * s).toDp(), ((if (side) p.w else p.h) * s).toDp()) }.then(if (flip) Modifier.graphicsLayer { scaleX = -1f } else Modifier), Alignment.Center) {
+            val mod = with(den) { Modifier.requiredSize((p.w * s).toDp(), (p.h * s).toDp()) }.then(if (turn != 0) Modifier.graphicsLayer { rotationZ = turn * 90f } else Modifier)
             val cf = colorFilter()
             when {
                 p.tall -> Tiles(b, i, p, mod, cf)
                 // 보이는 페이지의 움짤만 재생해서 끊김을 막는다
                 p.animated && !playing -> Box(mod)
-                else -> AsyncImage(remember(b, i, Prefs.crop) { request(ctx, b, i) }, "${i + 1}쪽", Images.loader, mod, contentScale = ContentScale.Fit, colorFilter = cf)
+                else -> AsyncImage(remember(b, i, Prefs.crop, Prefs.sharp) { request(ctx, b, i) }, "${i + 1}쪽", Images.loader, mod, contentScale = ContentScale.Fit, colorFilter = cf)
+            }
             }
         }
     }

@@ -50,6 +50,41 @@ class DataTest {
         Touch.reset(false, Touch.TAP); assertEquals(Act.PREV_BOOK, Touch.act(false, Touch.TAP, 0))
     }
 
+    @Test fun positionsFromAnotherDevice() {
+        val a = Item("dav://1/가/a.zip", "a.zip", false, 10); val b = Item("/sdcard/b.zip", "b.zip", false, 20)
+        Db.saveProgress(a, 2, 30); val t = Db.progress(a.uri)!!.opened
+        assertFalse(Db.receive(emptyList()))
+        assertTrue(Db.receive(listOf(Mark(Sync.key(a), 9, 30, t + 5), Mark(Sync.key(b), 4, 8, t + 1))))
+        assertEquals("나중에 읽은 쪽이 이긴다", 9, Db.progress(a.uri)!!.page)
+        assertEquals("연 적 없는 책도 이어 본다", 4, Db.progressOf(b)!!.page); assertNull(Db.progress(b.uri))
+        assertEquals(4, com.gemi.viewer.ui.progressFor(listOf(b))[b.uri]!!.page)
+        assertFalse("같은 것을 다시 받으면 바뀌는 게 없다", Db.receive(listOf(Mark(Sync.key(a), 9, 30, t + 5), Mark(Sync.key(a), 1, 30, t - 5))))
+        assertEquals(9, Db.progress(a.uri)!!.page)
+        Thread.sleep(20); Db.clearHistory()
+        assertNull("지운 기록이 되살아나면 안 된다", Db.progressOf(a)); assertNull(Db.progressOf(b)); Db.receive(listOf(Mark(Sync.key(a), 9, 30, t + 5))); assertNull(Db.progressOf(a))
+        assertTrue(Db.receive(listOf(Mark(Sync.key(a), 12, 30, System.currentTimeMillis() + 1000)))); assertEquals("그 뒤에 읽은 것은 받는다", 12, Db.progressOf(a)!!.page)
+    }
+
+    @Test fun lookPerBook() {
+        Prefs.mode = "page"; Prefs.rtl = false; Prefs.perBook = true
+        Prefs.look = Prefs.Look("/a", emptyMap()); Prefs.mode = "webtoon"; Prefs.turn = 1
+        assertEquals("webtoon", Prefs.mode); assertFalse(Prefs.rtl); assertEquals(mapOf("mode" to "webtoon", "turn" to "1"), Saved.parse(Db.look("/a")))
+        Prefs.look = null; assertEquals("다른 책은 그대로", "page", Prefs.mode); assertEquals(0, Prefs.turn)
+        Prefs.look = Prefs.Look("/a", Saved.parse(Db.look("/a"))); assertEquals("webtoon", Prefs.mode)
+        Prefs.perBook = false; assertEquals("page", Prefs.mode); Prefs.rtl = true; Prefs.turn = 3; Prefs.look = null
+        assertTrue("끄면 전체 설정이 바뀐다", Prefs.rtl); assertEquals("회전은 전체에 남지 않는다", 0, Prefs.turn); assertEquals("1", Saved.parse(Db.look("/a"))["turn"])
+        Prefs.perBook = true; Prefs.look = Prefs.Look("/a", Saved.parse(Db.look("/a"))); Prefs.resetLook(); assertEquals("page", Prefs.mode); assertEquals("", Db.look("/a")); Prefs.look = null
+    }
+
+    @Test fun oldBackupStillLoads() {
+        Db.setFav("Kim", true); Db.setLook("/a", "rtl=true"); Prefs.syncId = "phone001"
+        val now = Backup.export(); assertFalse("기기 번호는 옮기지 않는다", "phone001" in now)
+        Db.setFav("Kim", false); Prefs.syncId = "tablet01"; Backup.import(now)
+        assertEquals(setOf("kim"), Db.favs()); assertEquals("rtl=true", Db.look("/a")); assertEquals("tablet01", Prefs.syncId)
+        val old = org.json.JSONObject(now).apply { getJSONObject("tables").run { remove("fav"); remove("look") } }.toString()
+        Backup.import(old); assertEquals(emptySet<String>(), Db.favs())
+    }
+
     @Test fun wrongFileChangesNothing() {
         Db.addShelf("/keep")
         for (bad in listOf("", "그냥 글", "{}", "{\"gemi\":1}", "{\"gemi\":1,\"tables\":{}}", "{\"gemi\":1,\"prefs\":{},\"tables\":{\"shelf\":[]}}")) assertThrows(Exception::class.java) { Backup.import(bad) }

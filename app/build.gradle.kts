@@ -10,16 +10,19 @@ android {
         applicationId = "com.gemi.viewer"
         minSdk = 28
         targetSdk = 35
-        versionCode = (findProperty("vc") as String?)?.toInt() ?: 5
-        versionName = (findProperty("vn") as String?) ?: "0.4.1"
+        versionCode = (findProperty("vc") as String?)?.toInt() ?: 7
+        versionName = (findProperty("vn") as String?) ?: "0.5.0"
         resValue("string", "update_api", "https://api.github.com/repos/tetomikubobim/Gemi_Viewer/releases/latest")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk { abiFilters += listOf("arm64-v8a") }
     }
     buildTypes {
         // 디버그판은 실제 릴리스 대신 PC의 시험 서버를 본다 (adb reverse tcp:18081 tcp:18081)
-        debug { resValue("string", "update_api", "http://127.0.0.1:18081/repos/test/releases/latest") }
+        // 이름을 나눠 두어 기기에 깔린 릴리스판을 덮지 않는다
+        debug { applicationIdSuffix = ".debug"; resValue("string", "update_api", "http://127.0.0.1:18081/repos/test/releases/latest") }
         release {
+            // 최적화한 코드를 시험할 때 쓴다: -Psuffix=.debug
+            applicationIdSuffix = findProperty("suffix") as String?
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")

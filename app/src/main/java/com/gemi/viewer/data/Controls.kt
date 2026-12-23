@@ -12,7 +12,7 @@ enum class Act(val label: String, val group: String, /** 누르고 있으면 되
     RETURN("이동 전 쪽으로", "이동"), GOTO("쪽 번호로 이동", "이동"), GRID("쪽 목록", "이동"),
     ZOOM("확대 / 원래 크기", "보기"), ZOOM_IN("확대", "보기", true), ZOOM_OUT("축소", "보기", true), LENS("돋보기", "보기"),
     RTL("읽기 방향 전환", "보기"), MODE("페이지 / 웹툰 전환", "보기"), SPREAD("한 쪽 / 두 쪽 전환", "보기"), FIT("화면 / 너비 맞춤 전환", "보기"),
-    ROTATE("화면 방향 전환", "보기"), CROP("여백 자르기 켜고 끄기", "보기"), GRAY("흑백 켜고 끄기", "보기"),
+    ROTATE("화면 방향 전환", "보기"), TURN("이미지 90도 회전", "보기"), FLIP("이미지 좌우 반전", "보기"), CROP("여백 자르기 켜고 끄기", "보기"), GRAY("흑백 켜고 끄기", "보기"),
     BRIGHTER("밝게", "보기", true), DARKER("어둡게", "보기", true),
     BOOKMARK("북마크 추가", "기타"), SLIDESHOW("슬라이드쇼", "기타"), SHARE("현재 쪽 공유", "기타"), DELETE("책 삭제", "기타"),
     OPTIONS("보기 설정", "기타"), ZONES("터치 영역 보기", "기타");

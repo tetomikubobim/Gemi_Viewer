@@ -21,6 +21,7 @@ data class Bookmark(val id: Long, val item: Item, val page: Int, val created: Lo
 
 object Db {
     private lateinit var h: SQLiteOpenHelper
+    private val BY_URI = listOf("shelf", "progress", "bookmark", "author", "book", "look")
     private val w: SQLiteDatabase get() = h.writableDatabase
 
     fun init(c: Context) {
@@ -32,6 +33,13 @@ object Db {
                 d.execSQL("CREATE TABLE bookmark(id INTEGER PRIMARY KEY AUTOINCREMENT,uri TEXT,name TEXT,dir INT,size INT,time INT,page INT,created INT,UNIQUE(uri,page))")
                 d.execSQL("CREATE TABLE author(uri TEXT PRIMARY KEY,name TEXT)")
                 d.execSQL("CREATE TABLE book(uri TEXT PRIMARY KEY,name TEXT,dir INT,size INT,time INT,root TEXT)")
+            }
+            // 표를 더하기만 하므로 버전은 그대로 둔다. 예전 앱으로 되돌려도 열린다.
+            override fun onOpen(d: SQLiteDatabase) {
+                d.execSQL("CREATE TABLE IF NOT EXISTS fav(key TEXT PRIMARY KEY,name TEXT)")
+                d.execSQL("CREATE TABLE IF NOT EXISTS look(uri TEXT PRIMARY KEY,data TEXT)")
+                d.execSQL("CREATE TABLE IF NOT EXISTS remote(key TEXT PRIMARY KEY,page INT,pages INT,opened INT)")
+                d.execSQL("CREATE TABLE IF NOT EXISTS gone(key TEXT PRIMARY KEY,opened INT)")
             }
             override fun onUpgrade(d: SQLiteDatabase, a: Int, b: Int) {}
         }
@@ -56,7 +64,7 @@ object Db {
     })
     fun deleteServer(s: Server) = tx {
         w.delete("server", "id=?", arrayOf("${s.id}"))
-        for (t in listOf("shelf", "progress", "bookmark", "author", "book")) w.delete(t, "uri=? OR substr(uri,1,?)=?", arrayOf(s.uri, "${s.uri.length + 1}", s.uri + "/"))
+        for (t in BY_URI) w.delete(t, "uri=? OR substr(uri,1,?)=?", arrayOf(s.uri, "${s.uri.length + 1}", s.uri + "/"))
     }
 
     // 책장 폴더
@@ -68,9 +76,44 @@ object Db {
     fun progress(uri: String) = query("SELECT * FROM progress WHERE uri=?", uri) { it.prog() }.firstOrNull()
     fun history(limit: Int = 300) = query("SELECT * FROM progress ORDER BY opened DESC LIMIT $limit") { it.prog() }
     private fun Cursor.prog() = Progress(item(), l("page").toInt(), l("pages").toInt(), l("opened"))
-    fun saveProgress(i: Item, page: Int, pages: Int) { put("progress", i.values().apply { put("page", page); put("pages", pages); put("opened", System.currentTimeMillis()) }) }
-    fun forgetProgress(uri: String) { w.delete("progress", "uri=?", arrayOf(uri)) }
-    fun clearHistory() { w.delete("progress", null, null) }
+    fun saveProgress(i: Item, page: Int, pages: Int) { Sync.dirty = true; put("progress", i.values().apply { put("page", page); put("pages", pages); put("opened", System.currentTimeMillis()) }) }
+    // 이 기기에서 지운 기록이 다른 기기의 것으로 되살아나지 않게 지운 때를 적어 둔다
+    private fun bury(key: String) { put("gone", ContentValues().apply { put("key", key); put("opened", System.currentTimeMillis()) }) }
+    fun forgetProgress(i: Item) = tx { bury(Sync.key(i)); w.delete("progress", "uri=?", arrayOf(i.uri)) }
+    fun clearHistory() = tx { (query("SELECT * FROM progress") { Sync.key(it.item()) } + query("SELECT key FROM remote") { it.getString(0) }).forEach(::bury); w.delete("progress", null, null) }
+
+    // 다른 기기에서 읽은 위치
+    private fun Cursor.mark() = Mark(s("key"), l("page").toInt(), l("pages").toInt(), l("opened"))
+    private const val ALIVE = "SELECT r.* FROM remote r LEFT JOIN gone g ON g.key=r.key WHERE (g.opened IS NULL OR g.opened<r.opened)"
+    fun mark(i: Item) = query("$ALIVE AND r.key=?", Sync.key(i)) { it.mark() }.firstOrNull()
+    fun remote() = query(ALIVE) { it.mark() }.associateBy { it.key }
+    fun marks(limit: Int) = query("SELECT * FROM progress ORDER BY opened DESC LIMIT $limit") { it.prog() }.map { Mark(Sync.key(it.item), it.page, it.pages.coerceAtLeast(1), it.opened) }
+    /** 이 기기와 다른 기기 가운데 나중에 읽은 위치 */
+    fun progressOf(i: Item): Progress? { val p = progress(i.uri); val m = mark(i); return if (m != null && m.opened > (p?.opened ?: 0)) Progress(i, m.page, m.pages, m.opened) else p }
+    /** 받은 위치를 적고, 이 기기가 아는 책이면 읽던 위치도 새것으로 바꾼다. 달라진 것이 있으면 true */
+    fun receive(l: Collection<Mark>): Boolean {
+        var changed = false
+        tx {
+            val had = query("SELECT * FROM remote") { it.mark() }.associateBy { it.key }
+            l.filter { it.opened > (had[it.key]?.opened ?: 0) }.forEach { m -> changed = true; put("remote", ContentValues().apply { put("key", m.key); put("page", m.page); put("pages", m.pages); put("opened", m.opened) }) }
+            if (changed) {
+                val now = remote(); val mine = query("SELECT * FROM progress") { it.prog() }.associateBy { it.item.uri }
+                (mine.values.map { it.item } + books()).distinctBy { it.uri }.forEach { i ->
+                    val m = now[Sync.key(i)]
+                    if (m != null && m.opened > (mine[i.uri]?.opened ?: 0)) put("progress", i.values().apply { put("page", m.page); put("pages", m.pages); put("opened", m.opened) })
+                }
+            }
+        }
+        return changed
+    }
+
+    // 책마다 다른 보기 방식
+    fun look(uri: String) = query("SELECT data FROM look WHERE uri=?", uri) { it.getString(0) }.firstOrNull().orEmpty()
+    fun setLook(uri: String, data: String) { if (data.isEmpty()) w.delete("look", "uri=?", arrayOf(uri)) else put("look", ContentValues().apply { put("uri", uri); put("data", data) }) }
+
+    // 즐겨찾는 작가
+    fun favs() = query("SELECT key FROM fav") { it.getString(0) }.toSet()
+    fun setFav(name: String, on: Boolean) { if (on) put("fav", ContentValues().apply { put("key", Authors.key(name)); put("name", name) }) else w.delete("fav", "key=?", arrayOf(Authors.key(name))) }
 
     // 북마크
     fun bookmarks() = query("SELECT * FROM bookmark ORDER BY created DESC") { Bookmark(it.l("id"), it.item(), it.l("page").toInt(), it.l("created")) }
@@ -88,7 +131,7 @@ object Db {
 
     /** 파일이 옮겨지면 읽던 위치, 북마크, 작가 지정도 따라간다. */
     fun moved(from: String, to: String) = tx {
-        for (t in listOf("shelf", "progress", "bookmark", "author", "book")) {
+        for (t in BY_URI) {
             w.delete(t, "uri=? OR substr(uri,1,?)=?", arrayOf(to, "${to.length + 1}", "$to/"))
             w.execSQL("UPDATE $t SET uri=? || substr(uri,?) WHERE uri=? OR substr(uri,1,?)=?", arrayOf<Any>(to, from.length + 1, from, from.length + 1, "$from/"))
         }
@@ -97,7 +140,7 @@ object Db {
         for (t in listOf("progress", "bookmark", "book")) w.execSQL("UPDATE $t SET name=? WHERE uri=?", arrayOf(name, to))
     }
     fun deleted(uri: String) = tx {
-        for (t in listOf("shelf", "progress", "bookmark", "author", "book")) w.delete(t, "uri=? OR substr(uri,1,?)=?", arrayOf(uri, "${uri.length + 1}", "$uri/"))
+        for (t in BY_URI) w.delete(t, "uri=? OR substr(uri,1,?)=?", arrayOf(uri, "${uri.length + 1}", "$uri/"))
     }
 
     fun dump() = org.json.JSONObject().apply {

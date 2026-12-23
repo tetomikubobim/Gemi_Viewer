@@ -46,6 +46,20 @@ class CoreTest {
         assertEquals(3, f(3, false, true).size); assertEquals(emptyList<List<Int>>(), f(0, true, true))
     }
 
+    @Test fun authorOrder() {
+        val files = listOf("[나무] 2권.zip", "제목만.zip", "[Kim] b.zip", "[나무] 10권.zip", "[가람, 나무] 합동.zip", "[KIM] a.zip")
+        val n = files.zip(Authors.names(files, { it }, { null })).toMap()
+        assertEquals("대소문자가 달라도 같은 작가", n["[Kim] b.zip"], n["[KIM] a.zip"])
+        fun sorted(desc: Boolean) = files.sortedWith(Authors.order({ n[it]!!.firstOrNull() }, { it }, desc))
+        val kim = listOf("[KIM] a.zip", "[Kim] b.zip"); val tree = listOf("[나무] 2권.zip", "[나무] 10권.zip")
+        assertEquals(kim + "[가람, 나무] 합동.zip" + tree + "제목만.zip", sorted(false))
+        assertEquals("거꾸로 해도 권 순서와 작가 없는 책의 자리는 그대로", tree + "[가람, 나무] 합동.zip" + kim + "제목만.zip", sorted(true))
+        val g = Authors.group(files, { it }, { null }).entries
+        fun names(count: Boolean, desc: Boolean) = Authors.sort(g, count, desc).map { it.key to it.value.size }
+        assertEquals(listOf("나무" to 3, "Kim" to 2, "가람" to 1), names(true, true)); assertEquals(listOf("가람" to 1, "Kim" to 2, "나무" to 3), names(true, false))
+        assertEquals(listOf("Kim", "가람", "나무"), names(false, false).map { it.first }); assertEquals(listOf("나무", "가람", "Kim"), names(false, true).map { it.first })
+    }
+
     @Test fun volumes() {
         val v = { s: String -> com.gemi.viewer.ui.volumeOf(s) }
         assertEquals("/storage/emulated/0", v("/storage/emulated/0/Download")); assertEquals("/storage/12AB-34CD", v("/storage/12AB-34CD/책/1권"))
