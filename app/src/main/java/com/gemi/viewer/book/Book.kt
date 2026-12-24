@@ -14,13 +14,16 @@ import com.gemi.viewer.storage.StorageException
 import com.gemi.viewer.storage.Vfs
 import me.zhanghai.android.libarchive.Archive
 import me.zhanghai.android.libarchive.ArchiveEntry
+import org.apache.commons.compress.archivers.zip.UnicodePathExtraField
 import org.apache.commons.compress.archivers.zip.ZipArchiveEntry
 import org.apache.commons.compress.archivers.zip.ZipFile
 import java.io.Closeable
 import java.io.File
 import java.nio.ByteBuffer
+import java.nio.channels.SeekableByteChannel
 import java.nio.charset.Charset
 import java.security.MessageDigest
+import java.util.zip.CRC32
 
 /** 페이지 묶음. bytes 또는 render 중 하나로 페이지를 얻는다. */
 interface Book : Closeable {
@@ -89,6 +92,16 @@ object Books {
         }
     }
 
+    /** 항목마다 붙은 앞머리는 그 항목을 읽을 때만 확인한다. 미리 다 보면 원격에서는 쪽 수만큼 오가느라 느리다. */
+    internal fun zip(ch: SeekableByteChannel) = ZipFile.builder().setSeekableByteChannel(ch).setIgnoreLocalFileHeader(true)
+
+    /** 위처럼 열면 따로 적힌 유니코드 이름이 자동으로 적용되지 않아 직접 고른다 */
+    internal fun zipName(e: ZipArchiveEntry): String {
+        val u = e.getExtraField(UnicodePathExtraField.UPATH_ID) as? UnicodePathExtraField ?: return e.name
+        if (e.generalPurposeBit.usesUTF8ForNames() || u.nameCRC32 != CRC32().apply { update(e.rawName) }.value) return e.name
+        return u.unicodeName?.toString(Charsets.UTF_8) ?: e.name
+    }
+
     internal fun sortPages(names: List<String>) = names.filter(::isPage).sortedWith(Natural)
 
     private class FolderBook(dir: Item) : Book {
@@ -105,8 +118,8 @@ object Books {
         init {
             try {
                 // UTF-8 표시가 없는 이름은 EUC-KR(CP949)로 읽는다
-                zip = ZipFile.builder().setSeekableByteChannel(ch).setCharset(Charset.forName("x-windows-949").takeIf { Charset.isSupported("x-windows-949") } ?: Charset.forName("EUC-KR")).get()
-                entries = zip.entries.asSequence().filter { !it.isDirectory }.associateBy { it.name }
+                zip = Books.zip(ch).setCharset(Charset.forName("x-windows-949").takeIf { Charset.isSupported("x-windows-949") } ?: Charset.forName("EUC-KR")).get()
+                entries = zip.entries.asSequence().filter { !it.isDirectory }.associateBy(::zipName)
                 pages = sortPages(entries.keys.toList())
             } catch (e: Throwable) { ch.close(); throw e }
         }

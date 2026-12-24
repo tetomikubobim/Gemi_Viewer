@@ -3,7 +3,6 @@ package com.gemi.viewer.book
 import com.gemi.viewer.storage.Item
 import com.gemi.viewer.storage.Kind
 import com.gemi.viewer.storage.Vfs
-import org.apache.commons.compress.archivers.zip.ZipFile
 
 /** 글자로 된 EPUB 을 텍스트 줄로 바꾼다. 그림 위주의 EPUB 은 만화로 보고 null 을 돌려준다. */
 object Epub {
@@ -12,8 +11,8 @@ object Epub {
     @Synchronized fun lines(item: Item): List<String>? {
         val k = Books.key(item)
         last?.let { if (it.first == k) return it.second }
-        val r = Vfs.of(item.uri).channel(item.uri).use { ch -> ZipFile.builder().setSeekableByteChannel(ch).get().use { z ->
-            val all = z.entries.asSequence().filter { !it.isDirectory }.associateBy { it.name }
+        val r = Vfs.of(item.uri).channel(item.uri).use { ch -> Books.zip(ch).get().use { z ->
+            val all = z.entries.asSequence().filter { !it.isDirectory }.associateBy(Books::zipName)
             // 쪽마다 그림 한 장뿐인 만화는 본문을 다 읽어 보지 않고 가려낸다
             val docs = all.values.filter { it.name.substringAfterLast('.').lowercase() in setOf("xhtml", "html", "htm") }
             if (all.keys.count(::image) >= docs.size * .8 && docs.sumOf { it.size } < docs.size * 2500L) null

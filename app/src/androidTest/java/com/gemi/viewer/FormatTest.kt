@@ -70,6 +70,19 @@ class FormatTest {
         Books.open(ctx, item(f)).use { assertEquals(listOf("가/2.jpg", "가/10.jpg"), it.pages); assertArrayEquals(jpg, it.bytes(1)) }
     }
 
+    /** 옛 방식 이름 옆에 유니코드 이름을 따로 적어 두는 압축 프로그램이 있다 */
+    @Test fun zipUnicodeNames() {
+        val f = File(dir, "u.zip")
+        val names = listOf("テスト/1é.jpg", "テスト/2é.jpg")
+        ZipOutputStream(f.outputStream(), charset("EUC-KR")).use { z -> names.forEachIndexed { i, n ->
+            val old = "x/$i.jpg"; val u = n.toByteArray()
+            val crc = java.util.zip.CRC32().apply { update(old.toByteArray()) }.value.toInt()
+            val extra = java.nio.ByteBuffer.allocate(9 + u.size).order(java.nio.ByteOrder.LITTLE_ENDIAN).putShort(0x7075).putShort((5 + u.size).toShort()).put(1).putInt(crc).put(u).array()
+            z.putNextEntry(ZipEntry(old).apply { this.extra = extra }); z.write(i); z.closeEntry()
+        } }
+        Books.open(ctx, item(f)).use { assertEquals(names, it.pages); assertArrayEquals(byteArrayOf(1), it.bytes(1)) }
+    }
+
     @Test fun sevenZipTarAndPdf() {
         val jpg = assets.open("a.jpg").use { it.readBytes() }
         val z = File(dir, "a.7z")
@@ -85,6 +98,31 @@ class FormatTest {
         assertEquals(3, b.book.pages.size); assertEquals(300, b.info(1).w)
         assertEquals(Color.RED, (load(b, 1) as BitmapDrawable).bitmap.getPixel(50, 50)); b.close()
         for (f in listOf(z, t, p)) assertNotNull(f.name, Books.cover(ctx, item(f)))
+    }
+
+    /** 큰 원격 ZIP 을 여는 데 걸리는 시간과 받은 양. 서버가 있을 때만 돈다: -e bigzip 주소:포트 */
+    @Test fun bigRemoteZipOpensFast() {
+        val at = InstrumentationRegistry.getArguments().getString("bigzip")
+        Assume.assumeNotNull(at)
+        fun stat() = java.net.URL("http://$at/stat").readText()
+        val id = com.gemi.viewer.data.Db.save(Server(0, "dav", "big", at!!.substringBefore(':'), at.substringAfter(':').toInt()))
+        val s = com.gemi.viewer.data.Db.server(id)!!
+        try {
+            repeat(3) {
+                stat()
+                val t0 = System.nanoTime()
+                Books.open(ctx, Item("${s.uri}/big.zip", "big.zip", false, 0, 0)).use { b ->
+                    val opened = System.nanoTime()
+                    val first = b.bytes(0)
+                    val t1 = System.nanoTime()
+                    val got = stat()
+                    android.util.Log.i("BigZip", "열기 ${(opened - t0) / 1000000}ms, 첫 장까지 ${(t1 - t0) / 1000000}ms, 요청·바이트 $got")
+                    assertEquals(200, b.pages.size)
+                    assertEquals(1500004, first.size)
+                    for (i in listOf(0, 1, 100, 199)) b.bytes(i).let { d -> assertEquals(1500004, d.size); assertEquals(i, java.nio.ByteBuffer.wrap(d).int) }
+                }
+            }
+        } finally { com.gemi.viewer.data.Db.deleteServer(s); Vfs.forget(s) }
     }
 
     /** PC 의 시험 서버가 있을 때만 돈다: -e dav 포트 */
