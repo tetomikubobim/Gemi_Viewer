@@ -100,6 +100,75 @@ class FormatTest {
         for (f in listOf(z, t, p)) assertNotNull(f.name, Books.cover(ctx, item(f)))
     }
 
+    /** rar*.rar 는 libarchive 의 시험 파일(BSD)에서 안의 확장자만 그림으로 바꾼 것이다 */
+    @Test fun rarKinds() {
+        for ((n, count) in listOf("rar5.rar" to 4, "rar5-solid.rar" to 4, "rar4.rar" to 2)) {
+            val f = File(dir, n).apply { writeBytes(assets.open(n).use { it.readBytes() }) }
+            Books.open(ctx, item(f)).use { b ->
+                assertEquals(n, "PackedBook", b.javaClass.simpleName)
+                assertEquals("$n ${b.pages}", count, b.pages.size)
+                // 뒤쪽부터 읽어도 된다. 내용은 라이브러리가 CRC 로 확인한다
+                for (i in b.pages.indices.reversed()) assertEquals(n, if (count == 4) 4096 else 20111, b.bytes(i).size)
+            }
+            assertNotNull(n, Books.cover(ctx, item(f)))
+        }
+    }
+
+    /** 늦게 나오는 쪽을 기다리는 동안에도 다른 쪽은 바로 보여야 한다 */
+    @Test fun slowPageDoesNotBlockOthers() {
+        val gate = java.util.concurrent.CountDownLatch(1)
+        val b = OpenBook(ctx, item(dir), object : Book {
+            override val pages = List(20) { "$it.jpg" }
+            override fun bytes(i: Int): ByteArray { if (i == 1) gate.await(); return byteArrayOf(i.toByte()) }
+        })
+        val slow = Thread { b.bytes(1) }.apply { start() }
+        Thread.sleep(200)
+        val done = java.util.concurrent.CountDownLatch(1)
+        Thread { for (i in 2..19) b.bytes(i); done.countDown() }.start()
+        val ok = done.await(5, java.util.concurrent.TimeUnit.SECONDS)
+        gate.countDown(); slow.join(); b.close()
+        assertTrue(ok)
+    }
+
+    @Test fun wrongExtensionAndBrokenRar() {
+        val jpg = assets.open("a.jpg").use { it.readBytes() }
+        val z = File(dir, "zip.cbr")
+        ZipOutputStream(z.outputStream()).use { it.putNextEntry(ZipEntry("1.jpg")); it.write(jpg); it.closeEntry() }
+        Books.open(ctx, item(z)).use { assertArrayEquals(jpg, it.bytes(0)) }
+        val all = assets.open("rar5.rar").use { it.readBytes() }
+        val cut = File(dir, "cut.rar").apply { writeBytes(all.copyOf(all.size - 300)) }
+        assertThrows(java.io.IOException::class.java) { Books.open(ctx, item(cut)).use { b -> b.pages.indices.forEach { b.bytes(it) }; if (b.pages.size < 4) throw java.io.IOException("잘림") } }
+        val bad = File(dir, "bad.rar").apply { writeBytes(all.also { b -> for (i in 200..230) b[i] = 0 }) }
+        assertThrows(java.io.IOException::class.java) { Books.open(ctx, item(bad)).use { b -> b.pages.indices.forEach { b.bytes(it) }; if (b.pages.size < 4) throw java.io.IOException("손상") } }
+    }
+
+    /** 큰 원격 RAR/7Z. 서버가 있을 때만 돈다: -e bigpack 주소:포트 */
+    @Test fun bigRemotePackedOpensFast() {
+        val at = InstrumentationRegistry.getArguments().getString("bigpack")
+        Assume.assumeNotNull(at)
+        fun stat() = java.net.URL("http://$at/stat").readText()
+        val id = com.gemi.viewer.data.Db.save(Server(0, "dav", "big", at!!.substringBefore(':'), at.substringAfter(':').toInt()))
+        val s = com.gemi.viewer.data.Db.server(id)!!
+        fun log(m: String) = android.util.Log.i("BigPack", m)
+        try {
+            val t = System.nanoTime(); Vfs.of(s.uri).open("${s.uri}/big.rar").use { i -> val b = ByteArray(1 shl 18); while (i.read(b) >= 0) { /* 버림 */ } }
+            log("예전 방식(전체 받기만) ${(System.nanoTime() - t) / 1000000}ms")
+            for (n in listOf("big.rar", "big.7z", "solid.7z")) for (round in 1..2) {
+                stat()
+                val it = Item("${s.uri}/$n", n, false, 0, 0)
+                val t0 = System.nanoTime()
+                Books.open(ctx, it).use { b ->
+                    val opened = System.nanoTime(); val first = b.bytes(0); val t1 = System.nanoTime(); val got = stat()
+                    assertEquals(200, b.pages.size); assertEquals(1500004, first.size)
+                    var worst = 0L
+                    for (i in 1..5) { val a = System.nanoTime(); assertEquals(i, java.nio.ByteBuffer.wrap(b.bytes(i)).int); worst = maxOf(worst, System.nanoTime() - a) }
+                    val a = System.nanoTime(); assertEquals(150, java.nio.ByteBuffer.wrap(b.bytes(150)).int)
+                    log("$n ${round}번째: 열기 ${(opened - t0) / 1000000}ms, 첫 장까지 ${(t1 - t0) / 1000000}ms ($got), 다음 장 최대 ${worst / 1000000}ms, 150장으로 건너뛰기 ${(System.nanoTime() - a) / 1000000}ms")
+                }
+            }
+        } finally { com.gemi.viewer.data.Db.deleteServer(s); Vfs.forget(s); Books.cacheDir(ctx).deleteRecursively() }
+    }
+
     /** 큰 원격 ZIP 을 여는 데 걸리는 시간과 받은 양. 서버가 있을 때만 돈다: -e bigzip 주소:포트 */
     @Test fun bigRemoteZipOpensFast() {
         val at = InstrumentationRegistry.getArguments().getString("bigzip")

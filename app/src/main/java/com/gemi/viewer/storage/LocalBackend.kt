@@ -15,7 +15,7 @@ object LocalBackend : Backend {
 
     override fun stat(uri: String) = File(uri).takeIf { it.exists() }?.item()
     override fun open(uri: String): InputStream = File(uri).inputStream()
-    override fun channel(uri: String): SeekableByteChannel = Files.newByteChannel(File(uri).toPath(), StandardOpenOption.READ)
+    override fun channel(uri: String, block: Int): SeekableByteChannel = Files.newByteChannel(File(uri).toPath(), StandardOpenOption.READ)
     override fun create(uri: String): OutputStream = Files.newOutputStream(File(uri).toPath(), StandardOpenOption.CREATE_NEW)
     override fun mkdir(uri: String) {
         if (!File(uri).mkdir()) throw StorageException("폴더를 만들 수 없습니다")

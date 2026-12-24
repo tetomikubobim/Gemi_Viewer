@@ -36,7 +36,7 @@ interface Book : Closeable {
 }
 
 object Books {
-    private fun isPage(path: String): Boolean {
+    internal fun isPage(path: String): Boolean {
         val n = path.substringAfterLast('/')
         return !n.startsWith(".") && "__MACOSX/" !in path && Kind.of(n.substringAfterLast('.', "").lowercase()) == Kind.IMAGE
     }
@@ -45,9 +45,17 @@ object Books {
         item.isDir -> FolderBook(item)
         item.kind == Kind.PDF -> PdfBook(local(c, item))
         item.ext in setOf("zip", "cbz", "epub") -> ZipBook(item)
+        item.ext in PackedBook.EXT -> packed(c, item) ?: ExtractedBook(c, item)
         item.kind == Kind.ARCHIVE -> ExtractedBook(c, item)
         item.kind == Kind.IMAGE -> FolderBook(item.copy(uri = Paths.parent(item.uri)!!, isDir = true))
         else -> throw StorageException("지원하지 않는 형식입니다")
+    }
+
+    /** 확장자와 내용이 다른 파일도 있어 앞머리를 보고 고른다. 이 방식으로 못 여는 파일이면 null */
+    private fun packed(c: Context, item: Item): Book? = when (val f = PackedBook.format(item)) {
+        PackedBook.Format.ZIP -> ZipBook(item)
+        PackedBook.Format.OTHER -> null
+        else -> PackedBook.open(c, item, f)
     }
 
     /** 표지로 쓸 첫 페이지. */
@@ -58,6 +66,9 @@ object Books {
             val first = list.firstOrNull { it.kind == Kind.IMAGE && !it.name.startsWith(".") }
                 ?: list.firstOrNull { it.kind == Kind.ARCHIVE || it.kind == Kind.PDF } ?: return null
             return cover(c, first)
+        }
+        if (item.ext in PackedBook.EXT) packed(c, item)?.use { b ->
+            return if (b.pages.isEmpty()) null else if (b is PackedBook) b.cover(if (Paths.isNetwork(item.uri)) 30L shl 20 else Long.MAX_VALUE) else b.bytes(0)
         }
         // 표지 하나 때문에 큰 원격 파일을 통째로 받지 않는다
         if (Paths.isNetwork(item.uri) && item.ext !in setOf("zip", "cbz", "epub") && item.size > 30L shl 20) return null
@@ -131,7 +142,7 @@ object Books {
         override fun close() { zip.close(); ch.close() }
     }
 
-    /** RAR/7Z/TAR: 순서대로만 읽을 수 있으므로 한 번 풀어 두고 쓴다. */
+    /** TAR 과 PackedBook 이 못 여는 파일: 한 번 풀어 두고 쓴다. */
     private class ExtractedBook(c: Context, item: Item) : Book {
         private val dir = File(cacheDir(c), key(item) + ".d")
         private val names: List<Pair<String, File>>

@@ -51,7 +51,7 @@ class SmbBackend(private val server: Server) : Backend {
     }
 
     override fun open(uri: String): InputStream = file(uri).inputStream
-    override fun channel(uri: String): SeekableByteChannel {
+    override fun channel(uri: String, block: Int): SeekableByteChannel {
         val raf = SmbRandomAccessFile(file(uri), "r")
         return BlockChannel(raf.length(), { pos, buf ->
             raf.seek(pos)
@@ -62,7 +62,7 @@ class SmbBackend(private val server: Server) : Backend {
                 n += r
             }
             n
-        }, { raf.close() })
+        }, { raf.close() }, block)
     }
 
     override fun create(uri: String): OutputStream {

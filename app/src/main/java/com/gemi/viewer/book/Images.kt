@@ -104,8 +104,9 @@ class OpenBook(private val ctx: Context, val item: Item, val book: Book) {
     private val cache = object : LruCache<Int, ByteArray>((Runtime.getRuntime().maxMemory() / 6).toInt().coerceAtMost(128 shl 20)) {
         override fun sizeOf(k: Int, v: ByteArray) = v.size
     }
-    private val locks = Array(8) { Any() }
-    fun bytes(i: Int): ByteArray = cache.get(i) ?: synchronized(locks[i % locks.size]) {
+    // 아직 안 풀린 쪽을 기다리는 동안 다른 쪽이 막히지 않게 쪽마다 따로 잠근다
+    private val locks = java.util.concurrent.ConcurrentHashMap<Int, Any>()
+    fun bytes(i: Int): ByteArray = cache.get(i) ?: synchronized(locks.computeIfAbsent(i) { Any() }) {
         cache.get(i) ?: Formats.normalize(ctx, book.bytes(i)).also { cache.put(i, it) }
     }
     private val infos = java.util.concurrent.ConcurrentHashMap<Int, PageInfo>()

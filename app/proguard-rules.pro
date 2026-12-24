@@ -1,6 +1,7 @@
 -keep class com.awxkee.** { *; }
 -keep class org.beyka.** { *; }
 -keep class me.zhanghai.android.libarchive.** { *; }
+-keep class net.sf.sevenzipjbinding.** { *; }
 -keep class jcifs.** { *; }
 -keep class org.bouncycastle.jce.provider.** { *; }
 -keep class org.bouncycastle.jcajce.provider.** { *; }

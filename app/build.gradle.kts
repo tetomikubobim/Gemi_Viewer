@@ -10,8 +10,8 @@ android {
         applicationId = "com.gemi.viewer"
         minSdk = 28
         targetSdk = 35
-        versionCode = (findProperty("vc") as String?)?.toInt() ?: 8
-        versionName = (findProperty("vn") as String?) ?: "0.5.1"
+        versionCode = (findProperty("vc") as String?)?.toInt() ?: 9
+        versionName = (findProperty("vn") as String?) ?: "0.5.2"
         resValue("string", "update_api", "https://api.github.com/repos/tetomikubobim/Gemi_Viewer/releases/latest")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk { abiFilters += listOf("arm64-v8a") }
@@ -53,6 +53,7 @@ dependencies {
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("eu.agno3.jcifs:jcifs-ng:2.1.10")
     implementation("org.apache.commons:commons-compress:1.27.1")
+    implementation("com.github.omicronapps:7-Zip-JBinding-4Android:Release-16.02-2.03")
     implementation("me.zhanghai.android.libarchive:library:1.1.0")
     implementation("io.github.awxkee:jxl-coder:2.4.0")
     implementation("io.github.beyka:Android-TiffBitmapFactory:0.9.9.1")

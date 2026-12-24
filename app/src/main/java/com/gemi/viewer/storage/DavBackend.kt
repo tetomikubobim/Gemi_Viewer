@@ -96,7 +96,7 @@ class DavBackend(private val server: Server) : Backend {
 
     override fun open(uri: String): InputStream = run(Request.Builder().url(url(uri)).build()).body!!.byteStream()
 
-    override fun channel(uri: String): SeekableByteChannel {
+    override fun channel(uri: String, block: Int): SeekableByteChannel {
         val u = url(uri)
         val size = run(Request.Builder().url(u).head().build()).use { it.header("Content-Length")?.toLongOrNull() }
             ?: stat(uri)?.size ?: throw StorageException("파일 크기를 알 수 없습니다")
@@ -108,7 +108,7 @@ class DavBackend(private val server: Server) : Backend {
                 while (n < buf.size) { val k = s.read(buf, n, buf.size - n); if (k < 0) break; n += k }
                 n
             }
-        }, {})
+        }, {}, block)
     }
 
     override fun create(uri: String): OutputStream {

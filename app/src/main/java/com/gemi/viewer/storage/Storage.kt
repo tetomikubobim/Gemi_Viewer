@@ -35,7 +35,8 @@ interface Backend {
     fun list(uri: String): List<Item>
     fun stat(uri: String): Item?
     fun open(uri: String): InputStream
-    fun channel(uri: String): SeekableByteChannel
+    /** block: 원격에서 한 번에 받을 크기 */
+    fun channel(uri: String, block: Int = 256 * 1024): SeekableByteChannel
     fun create(uri: String): OutputStream
     fun mkdir(uri: String)
     fun delete(item: Item)
